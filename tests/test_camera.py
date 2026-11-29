@@ -152,3 +152,56 @@ def test_extents_centre_and_size_for_rotated_heading() -> None:
     np.testing.assert_allclose(centre, [1.55e6, 5.225e6])
     assert width == pytest.approx(5e4)
     assert depth == pytest.approx(1e5)
+
+
+def test_map_shot_frames_the_domain_north_up() -> None:
+    """The end card looks straight down, north up, on the whole domain with
+    a margin."""
+    shot = camera.map_shot(DOMAIN, 16 / 9)
+    assert shot.heading == 0.0
+    assert shot.pitch == camera.PITCH_MAP
+    centre = (DOMAIN.min(axis=0) + DOMAIN.max(axis=0)) / 2
+    assert shot.easting == pytest.approx(centre[0])
+    assert shot.northing == pytest.approx(centre[1])
+    assert shot.distance == pytest.approx(
+        camera.fit_distance(300e3 * 1.08, 250e3 * 1.12, camera.PITCH_MAP, 16 / 9)
+    )
+
+
+def test_timeline_pulls_up_to_the_map_and_holds(path: camera.CameraPath) -> None:
+    """After the simulation the camera tilts up from where it ended to the
+    map while the shaking turns into the strongest shaking map, then holds."""
+    frames = camera.timeline(path, DOMAIN, 60.0, 30, 16 / 9)
+    pull_up = [frame for frame in frames if frame.kind == "pull_up"]
+    final = [frame for frame in frames if frame.kind == "final"]
+    assert len(pull_up) == round(camera.PULL_UP * 30)
+    assert len(final) == round(camera.HOLD * 30)
+    kinds = [frame.kind for frame in frames]
+    assert kinds[-len(final) - len(pull_up) :] == ["pull_up"] * len(pull_up) + [
+        "final"
+    ] * len(final)
+
+    assert pull_up[0].shot == path.at(60.0)
+    peak = np.array([frame.peak for frame in pull_up])
+    assert peak[0] == 0.0
+    assert np.all(np.diff(peak) > 0)
+    assert peak[-1] < 1.0
+    s = np.arange(len(pull_up)) / len(pull_up)
+    np.testing.assert_allclose(peak, s * s * (3 - 2 * s))
+
+    map_shot = camera.map_shot(DOMAIN, 16 / 9)
+    assert all(frame.peak == 1.0 for frame in final)
+    assert all(frame.shot == map_shot for frame in final)
+    assert all(frame.time == 60.0 for frame in pull_up + final)
+
+
+def test_intro_title_fades_in_and_out(path: camera.CameraPath) -> None:
+    """The title fades in from almost nothing, holds, fades out before the
+    dive, and is gone during the dive."""
+    frames = camera.timeline(path, DOMAIN, 60.0, 30, 16 / 9)
+    intro = [frame.title for frame in frames if frame.kind == "intro"]
+    dive = [frame.title for frame in frames if frame.kind == "dive"]
+    assert intro[0] == pytest.approx(0.01)
+    assert intro[len(intro) // 2] == 1.0
+    assert intro[-1] < 0.1
+    assert dive and all(title == 0.0 for title in dive)
