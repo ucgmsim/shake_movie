@@ -188,7 +188,10 @@ def choose_heading(
     if rupture.is_point:
         return 0.0
     line = np.concatenate([segment for segment, _ in rupture.segments])
-    strike = line[-1] - line[0]
+    # Planes are listed in rupture order, not along the fault: sum each
+    # plane's own strike, flipped to agree with the first plane.
+    vectors = [segment[-1] - segment[0] for segment, _ in rupture.segments]
+    strike = sum((v if v @ vectors[0] >= 0 else -v for v in vectors), np.zeros(2))
     strike = strike / np.hypot(*strike)
     normal = np.array([strike[1], -strike[0]])
     middle = line.mean(axis=0)

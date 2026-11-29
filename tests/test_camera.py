@@ -73,6 +73,43 @@ def test_camera_stands_where_people_live() -> None:
     )
 
 
+def plane(
+    west: float, east: float, northing: float = 5.25e6, reverse: bool = False
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """An east-west fault plane trace with dummy rupture times."""
+    trace = np.column_stack([np.linspace(west, east, 20), np.full(20, northing)])
+    return (trace[::-1] if reverse else trace), np.linspace(0, 10, 20)
+
+
+@pytest.mark.parametrize(
+    "planes",
+    [
+        # The rupture starts on the eastern plane and jumps west.
+        [plane(1.55e6, 1.60e6), plane(1.50e6, 1.55e6)],
+        # The same with a 2 km step-over between the planes.
+        [plane(1.55e6, 1.60e6), plane(1.50e6, 1.55e6, 5.252e6)],
+        # A plane listed against the strike of the first.
+        [plane(1.50e6, 1.55e6), plane(1.55e6, 1.60e6, reverse=True)],
+    ],
+)
+def test_heading_follows_strike_of_unordered_planes(
+    planes: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]],
+) -> None:
+    """Planes out of order along the fault keep the single-plane heading."""
+    multi = Rupture(planes, np.array([1.57e6, 5.25e6]), 10.0)
+    south = [Town("South", 100_000, 1.55e6, 5.15e6)]
+    north = [Town("North", 100_000, 1.55e6, 5.30e6)]
+    single = Rupture([plane(1.50e6, 1.60e6)], np.array([1.55e6, 5.25e6]), 10.0)
+    for towns in (south, north):
+        assert camera.choose_heading(multi, towns, DOMAIN) == pytest.approx(
+            camera.choose_heading(single, towns, DOMAIN)
+        )
+    path = camera.plan_camera(
+        multi, DOMAIN, south, lambda t: np.empty((0, 2)), 10.0, 16 / 9
+    )
+    assert np.isfinite(path.at(5.0).heading)
+
+
 def test_point_sources_face_north() -> None:
     """A rupture too short to draw faces north."""
     point = Rupture([(FAULT[:2] * 0 + FAULT[0], np.zeros(2))], FAULT[0].copy(), 0.0)
