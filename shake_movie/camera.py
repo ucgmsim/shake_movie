@@ -192,7 +192,7 @@ def choose_heading(
     # plane's own strike, flipped to agree with the first plane.
     vectors = [segment[-1] - segment[0] for segment, _ in rupture.segments]
     strike = sum((v if v @ vectors[0] >= 0 else -v for v in vectors), np.zeros(2))
-    strike = strike / np.hypot(*strike)
+    strike = strike / np.linalg.norm(strike)
     normal = np.array([strike[1], -strike[0]])
     middle = line.mean(axis=0)
     from matplotlib.path import Path as MplPath
