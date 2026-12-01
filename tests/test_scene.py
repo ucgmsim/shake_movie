@@ -465,3 +465,87 @@ def test_tint_colours_sea_and_lakes() -> None:
     np.testing.assert_allclose(
         scene.tint(elevation, land, water, flat, spacing), rgb, atol=1e-6
     )
+
+
+def test_dim_greys_and_darkens_each_pixel_by_its_amount() -> None:
+    """Outside the domain each pixel turns 65% towards its own grey and darkens
+    to 68.5%; inside it is untouched, and part-way it blends the two."""
+    rgb = np.array(
+        [
+            [[0.9, 0.3, 0.0], [0.5, 0.5, 0.5], [0.0, 0.0, 1.0]],
+            [[1.0, 1.0, 1.0], [0.2, 0.8, 0.2], [0.0, 0.0, 0.0]],
+        ],
+        dtype=np.float32,
+    )
+    darken = 1 - scene.OUTSIDE_DIM * 0.7
+    assert darken == pytest.approx(0.685)
+
+    np.testing.assert_allclose(scene.dim(rgb, np.zeros((2, 3), np.float32)), rgb)
+
+    outside = scene.dim(rgb, np.ones((2, 3), np.float32))
+    # (0.9, 0.3, 0.0) has grey 0.4: 0.35 of the colour plus 0.65 of the grey.
+    np.testing.assert_allclose(
+        outside[0, 0], np.array([0.575, 0.365, 0.26]) * 0.685, rtol=1e-6
+    )
+    # Greys only darken, each by its own brightness.
+    np.testing.assert_allclose(outside[0, 1], 0.5 * 0.685, rtol=1e-6)
+    np.testing.assert_allclose(outside[1, 0], 0.685, rtol=1e-6)
+    np.testing.assert_allclose(outside[1, 2], 0.0, atol=1e-7)
+    # (0.2, 0.8, 0.2) has grey 0.4.
+    np.testing.assert_allclose(
+        outside[1, 1], np.array([0.33, 0.54, 0.33]) * 0.685, rtol=1e-6
+    )
+
+    amount = np.array([[0.5, 0.0, 1.0], [0.25, 0.5, 0.0]], np.float32)
+    blended = scene.dim(rgb, amount)
+    np.testing.assert_allclose(
+        blended, rgb * (1 - amount[..., None]) + outside * amount[..., None], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        blended[0, 0], (rgb[0, 0] + outside[0, 0]) / 2, rtol=1e-6
+    )
+
+
+def _pulsed_points() -> tuple[np.ndarray, np.ndarray]:
+    """A 2 x 2 plane whose points slip at constant rates over pulses of 0.5 s,
+    2 s, none at all and 1 s, so their slip grows linearly through each pulse."""
+    points = _srf_points([2.0, 4.0, 3.0, 1.0], [2, 4, 0, 2], [0.0, 1.0, 0.0, 0.0])
+    points["DT"] = [0.25, 0.5, 0.5, 0.5]
+    return points, np.ones(8, np.float32)
+
+
+def test_slip_grows_linearly_through_pulses_shorter_and_longer_than_a_second() -> None:
+    """Constant slip rates slip each point in proportion to how much of its
+    pulse has passed: nothing at its onset, all of it once its pulse is over."""
+    points, rates = _pulsed_points()
+    history = scene.Slip.from_points(points, rates, [(2, 2)])
+    assert history is not None
+    np.testing.assert_allclose(history.duration, [0.5, 2.0, 0.0, 1.0])
+
+    np.testing.assert_allclose(history.at(-0.1), [0.0, 0.0, 0.0, 0.0])
+    # At its onset a pulsed point has not slipped yet; the pulse-less one has.
+    np.testing.assert_allclose(history.at(0.0), [0.0, 0.0, 3.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(history.at(0.01), [0.04, 0.0, 3.0, 0.01], rtol=1e-4)
+    np.testing.assert_allclose(history.at(0.25), [1.0, 0.0, 3.0, 0.25], rtol=1e-5)
+    np.testing.assert_allclose(history.at(1.5), [2.0, 1.0, 3.0, 1.0], rtol=1e-5)
+    np.testing.assert_allclose(history.at(2.0), [2.0, 2.0, 3.0, 1.0], rtol=1e-5)
+    # Long after the pulses, each point holds its total rather than running on.
+    np.testing.assert_allclose(history.at(3.0), [2.0, 4.0, 3.0, 1.0], rtol=1e-5)
+    np.testing.assert_allclose(history.at(50.0), [2.0, 4.0, 3.0, 1.0], rtol=1e-5)
+    assert history.peak == pytest.approx(4.0)
+
+
+def test_slip_of_a_plane_drawn_as_a_single_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the whole plane is one block, its one cell slips the points' mean."""
+    monkeypatch.setattr(scene, "MAX_SLIP_CELLS", 1)
+    points, rates = _pulsed_points()
+    history = scene.Slip.from_points(points, rates, [(2, 2)])
+    assert history is not None
+    (corners,) = history.corners
+    assert corners.shape == (2, 2, 2)
+    np.testing.assert_array_equal(history.cell, [0, 0, 0, 0])
+    np.testing.assert_allclose(history.at(0.25), [(1.0 + 3.0 + 0.25) / 4], rtol=1e-5)
+    np.testing.assert_allclose(history.at(50.0), [2.5], rtol=1e-5)
+    assert history.peak == pytest.approx(2.5)
