@@ -1,5 +1,7 @@
 """Tests for the automatic camera."""
 
+from dataclasses import astuple
+
 import numpy as np
 import numpy.typing as npt
 import pytest
@@ -242,3 +244,142 @@ def test_intro_title_fades_in_and_out(path: camera.CameraPath) -> None:
     assert intro[len(intro) // 2] == 1.0
     assert intro[-1] < 0.1
     assert dive and all(title == 0.0 for title in dive)
+
+
+def test_heading_weights_planes_by_length_along_oblique_strike() -> None:
+    """Each plane counts by its full end-to-end length, whatever its number
+    of points, and the heading looks squarely across an oblique strike."""
+    # A short eastward plane with 3 points and a longer north-east plane with
+    # 41 points: the strike is their sum, (50, 0) + (30, 40) km = (80, 40) km.
+    east = np.column_stack([np.linspace(1.50e6, 1.55e6, 3), np.full(3, 5.25e6)])
+    north_east = np.column_stack(
+        [np.linspace(1.55e6, 1.58e6, 41), np.linspace(5.25e6, 5.29e6, 41)]
+    )
+    oblique = Rupture(
+        [(east, np.linspace(0, 5, 3)), (north_east, np.linspace(5, 15, 41))],
+        east[0].copy(),
+        15.0,
+    )
+    south = [Town("South", 100_000, 1.55e6, 5.12e6)]
+    # From the south-east side the camera faces (-1, 2): 26.57 degrees west
+    # of north, perpendicular to the strike.
+    expected = np.degrees(np.arctan2(-1.0, 2.0)) % 360.0
+    assert camera.choose_heading(oblique, south, DOMAIN) == pytest.approx(expected)
+
+
+def test_heading_keeps_north_within_sixty_degrees_of_up() -> None:
+    """Across a north-south fault the camera would face due east or west; it
+    turns back to keep north 60 degrees from screen-up, on either side."""
+    trace = np.column_stack([np.full(30, 1.55e6), np.linspace(5.15e6, 5.30e6, 30)])
+    north_south = Rupture([(trace, np.linspace(0, 10, 30))], trace[0].copy(), 10.0)
+    west = [Town("West", 100_000, 1.45e6, 5.22e6)]
+    east = [Town("East", 100_000, 1.65e6, 5.22e6)]
+    # From the west the camera looks east (90), clamped to 60.
+    assert camera.choose_heading(north_south, west, DOMAIN) == pytest.approx(60.0)
+    # From the east it looks west (270 = -90), clamped to -60 = 300.
+    assert camera.choose_heading(north_south, east, DOMAIN) == pytest.approx(300.0)
+
+
+@pytest.mark.parametrize(
+    ("towns", "expected"),
+    [
+        # log10 weights: 5 against 4, so the larger town's side wins.
+        (
+            [
+                Town("South", 100_000, 1.55e6, 5.15e6),
+                Town("North", 10_000, 1.55e6, 5.30e6),
+            ],
+            0.0,
+        ),
+        # 6 against 2 + 2: one city outweighs two hamlets.
+        (
+            [
+                Town("South", 1_000_000, 1.55e6, 5.15e6),
+                Town("North A", 100, 1.52e6, 5.30e6),
+                Town("North B", 100, 1.58e6, 5.30e6),
+            ],
+            0.0,
+        ),
+        # 6 against 3 + 3 + 3: enough towns outweigh a city.
+        (
+            [
+                Town("South", 1_000_000, 1.55e6, 5.15e6),
+                Town("North A", 1_000, 1.52e6, 5.30e6),
+                Town("North B", 1_000, 1.55e6, 5.30e6),
+                Town("North C", 1_000, 1.58e6, 5.30e6),
+            ],
+            300.0,
+        ),
+        # A town outside the domain does not count.
+        (
+            [
+                Town("South", 100_000, 1.55e6, 5.15e6),
+                Town("Far north", 10**7, 1.55e6, 5.40e6),
+            ],
+            0.0,
+        ),
+    ],
+)
+def test_heading_weighs_towns_by_log_population(
+    towns: list[Town], expected: float
+) -> None:
+    """Each side of the fault scores the log10 population of its towns in
+    the domain, and the camera stands on the higher-scoring side."""
+    assert camera.choose_heading(rupture(), towns, DOMAIN) % 360.0 == pytest.approx(
+        expected, abs=1e-6
+    )
+
+
+def linear_path() -> camera.CameraPath:
+    """A camera path through three samples, linear in every field but
+    distance, which is geometric."""
+    times = np.array([0.0, 1.0, 2.0])
+    return camera.CameraPath(
+        times,
+        easting=np.array([0.0, 10.0, 20.0]),
+        northing=np.array([100.0, 90.0, 80.0]),
+        distance=np.array([1e3, 1e4, 1e5]),
+        pitch=np.array([40.0, 45.0, 50.0]),
+        heading=np.array([-6.0, 0.0, 6.0]),
+        domain_shot=camera.Shot(0.0, 0.0, 1e6, camera.PITCH_WIDE, 0.0),
+    )
+
+
+def test_camera_path_interpolates_between_samples() -> None:
+    """Between samples the path follows the planned values; distance moves
+    geometrically."""
+    path = linear_path()
+    assert astuple(path.at(0.5)) == pytest.approx(
+        (5.0, 95.0, 1e3 * np.sqrt(10.0), 42.5, -3.0)
+    )
+    assert astuple(path.at(1.5)) == pytest.approx(
+        (15.0, 85.0, 1e4 * np.sqrt(10.0), 47.5, 3.0)
+    )
+    assert astuple(path.at(1.0)) == pytest.approx((10.0, 90.0, 1e4, 45.0, 0.0))
+
+
+def test_camera_path_clamps_outside_the_planned_span() -> None:
+    """Before the first and after the last sample the camera holds still
+    rather than extrapolating."""
+    path = linear_path()
+    assert astuple(path.at(-1.0)) == pytest.approx((0.0, 100.0, 1e3, 40.0, -6.0))
+    assert astuple(path.at(3.0)) == pytest.approx((20.0, 80.0, 1e5, 50.0, 6.0))
+
+
+@pytest.mark.parametrize("aspect", [16 / 9, 0.5])
+def test_plan_camera_samples_and_frames_the_domain(aspect: float) -> None:
+    """The plan samples every `PLAN_INTERVAL` from 0 to the end, the title
+    shot frames the domain with a 5% margin (depth-limited at 16:9,
+    width-limited in portrait) and the heading drifts across the run."""
+    towns = [Town("South", 100_000, 1.55e6, 5.15e6)]
+    path = camera.plan_camera(rupture(), DOMAIN, towns, felt, 20.0, aspect)
+    np.testing.assert_allclose(path.times, np.arange(41) * camera.PLAN_INTERVAL)
+    shot = path.domain_shot
+    assert shot.distance == pytest.approx(
+        camera.fit_distance(300e3 * 1.05, 250e3 * 1.05, camera.PITCH_WIDE, aspect)
+    )
+    assert (shot.easting, shot.northing) == pytest.approx((1.55e6, 5.225e6))
+    assert shot.pitch == camera.PITCH_WIDE
+    assert shot.heading == pytest.approx(-camera.HEADING_DRIFT / 2)
+    assert path.at(0.0).heading == pytest.approx(-camera.HEADING_DRIFT / 2)
+    assert path.at(20.0).heading == pytest.approx(camera.HEADING_DRIFT / 2)
