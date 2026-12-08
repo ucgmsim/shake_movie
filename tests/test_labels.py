@@ -321,3 +321,102 @@ def test_towns_shown_on_the_final_map_keep_their_place_after_it() -> None:
     labels = placer.place(projector, 1.0, 8)
     assert _names(labels) == {"Inside"}
     assert labels[0].alpha == 1.0
+
+
+def test_margin_edges_are_excluded_at_full_hd() -> None:
+    """At 1920 x 1080 the right, top and bottom margins end at x = 1660,
+    y = 200 and y = 930: a town exactly on the edge gets no label, one a
+    hair inside it does."""
+    for pixel, named in (
+        ((1660.0, 540.0), False),
+        ((1659.99, 540.0), True),
+        ((960.0, 200.0), False),
+        ((960.0, 200.01), True),
+        ((960.0, 930.0), False),
+        ((960.0, 929.99), True),
+    ):
+        assert _named_at(SETTINGS, pixel) == named, pixel
+
+
+def _label_box(
+    settings: render.Settings, population: int, name: str, word: str | None
+) -> tuple[float, float]:
+    """Width right of the dot and height of a label's box, in pixels.
+
+    The font is 13, 16 or 19 pixels at 1080p by tier, glyphs are 0.62 of it
+    wide on lines 1.35 of it apart, with 16 pixels of padding; a label with a
+    word takes 2.6 lines, one without 1.4.
+    """
+    scale = settings.width / 1920
+    size = {0: 13.0, 1: 16.0, 2: 19.0}[render._tier(population)] * scale
+    chars = max(len(name), len(word or ""))
+    width = 0.62 * size * chars * 1.35 + 16.0 * scale
+    height = size * (2.6 if word else 1.4) * 1.35
+    return width, height
+
+
+HALF = render.Settings(width=960, height=540, fps=30)
+
+BOX_CASES = [
+    # (settings, populations of the larger and smaller town, word)
+    (SETTINGS, (5_000, 2_000), None),
+    (SETTINGS, (5_000, 2_000), "Moderate"),
+    (SETTINGS, (50_000, 20_000), None),
+    (SETTINGS, (50_000, 20_000), "Moderate"),
+    (SETTINGS, (500_000, 200_000), None),
+    (SETTINGS, (500_000, 200_000), "Moderate"),
+    (HALF, (50_000, 20_000), None),
+    (HALF, (500_000, 200_000), "Moderate"),
+]
+
+
+def _shown(
+    settings: render.Settings,
+    populations: tuple[int, int],
+    word: str | None,
+    pixels: list[tuple[float, float]],
+) -> set[str]:
+    """Names labelled when a larger town "Big" and a smaller "Wee" land on
+    `pixels`, both given `word` on the final map."""
+    towns = [
+        _town("Big", populations[0], 5e3, 5e3),
+        _town("Wee", populations[1], 5e3, 5e3),
+    ]
+    scene = _scene(towns)
+    projector = cast(render.Projector, _FixedScreen(pixels))
+    words: dict[str, str | None] = {"Big": word, "Wee": word}
+    labels = render.LabelPlacer(scene, settings).place(projector, 1.0, 8, words)
+    return _names(labels)
+
+
+@pytest.mark.parametrize(("settings", "populations", "word"), BOX_CASES)
+def test_label_box_width_sets_how_close_towns_sit_side_by_side(
+    settings: render.Settings, populations: tuple[int, int], word: str | None
+) -> None:
+    """A smaller town to the right of a larger one is named only once its
+    box, starting 8 pixels (at 1080p) left of its dot, clears the larger
+    town's label: the label's width is pinned to a hundredth of a pixel."""
+    scale = settings.width / 1920
+    width, _ = _label_box(settings, populations[0], "Big", word)
+    x, y = 100.0 * scale, 300.0 * scale
+    gap = width + 8.0 * scale
+    clear = _shown(settings, populations, word, [(x, y), (x + gap + 0.01, y)])
+    assert clear == {"Big", "Wee"}
+    touching = _shown(settings, populations, word, [(x, y), (x + gap - 0.01, y)])
+    assert touching == {"Big"}
+
+
+@pytest.mark.parametrize(("settings", "populations", "word"), BOX_CASES)
+def test_label_box_height_sets_how_close_towns_sit_one_above_another(
+    settings: render.Settings, populations: tuple[int, int], word: str | None
+) -> None:
+    """Two labels of one size, one straight below the other, are both shown
+    only once their dots are more than a label's height apart; a word under
+    the name makes the label taller."""
+    scale = settings.width / 1920
+    _, height = _label_box(settings, populations[0], "Big", word)
+    x, y = 400.0 * scale, 300.0 * scale
+    clear = _shown(settings, populations, word, [(x, y), (x, y + height + 0.01)])
+    assert clear == {"Big", "Wee"}
+    touching = _shown(settings, populations, word, [(x, y), (x, y + height - 0.01)])
+    assert touching == {"Big"}
