@@ -420,3 +420,107 @@ def test_label_box_height_sets_how_close_towns_sit_one_above_another(
     assert clear == {"Big", "Wee"}
     touching = _shown(settings, populations, word, [(x, y), (x, y + height - 0.01)])
     assert touching == {"Big"}
+
+
+def _touching(start: float, offset: float, target: float) -> float:
+    """A coordinate `x` near `start` for which `x + offset` is exactly
+    `target` in floating point, as the placer computes a box's edge."""
+    x = start
+    for _ in range(64):
+        edge = x + offset
+        if edge == target:
+            return x
+        x = float(np.nextafter(x, np.inf if edge < target else -np.inf))
+    raise AssertionError("no coordinate puts the edge exactly on the target")
+
+
+@pytest.mark.parametrize("side", ["left", "right", "above", "below"])
+def test_labels_whose_boxes_just_touch_overlap(side: str) -> None:
+    """A box edge landing exactly on another label's edge counts as an
+    overlap: the smaller town is not named."""
+    big_width, big_height = _label_box(SETTINGS, 5_000, "Big", None)
+    wee_width, wee_height = _label_box(SETTINGS, 2_000, "Wee", None)
+    bx, by = 800.0, 500.0
+    # The big town's box, as the placer computes it at 1080p (scale 1).
+    left, top = bx - 8.0, by - big_height / 2
+    right, bottom = bx + big_width, by + big_height / 2
+    if side == "left":
+        pixel = (_touching(left - wee_width, wee_width, left), by)
+    elif side == "right":
+        pixel = (_touching(right + 8.0, -8.0, right), by)
+    elif side == "above":
+        pixel = (bx, _touching(top - wee_height / 2, wee_height / 2, top))
+    else:
+        pixel = (bx, _touching(bottom + wee_height / 2, -wee_height / 2, bottom))
+    assert _shown(SETTINGS, (5_000, 2_000), None, [(bx, by), pixel]) == {"Big"}
+    # A hundredth of a pixel further away, both are named.
+    nudge = {"left": (-0.01, 0), "right": (0.01, 0), "above": (0, -0.01)}
+    dx, dy = nudge.get(side, (0, 0.01))
+    apart = (pixel[0] + dx, pixel[1] + dy)
+    assert _shown(SETTINGS, (5_000, 2_000), None, [(bx, by), apart]) == {
+        "Big",
+        "Wee",
+    }
+
+
+def test_an_overlapping_town_does_not_stop_smaller_ones_being_named() -> None:
+    """A town hidden by a larger one's label is skipped, and smaller towns
+    elsewhere are still considered."""
+    towns = [
+        _town("Big", 50_000, 5e3, 5e3),
+        _town("Hidden", 20_000, 5e3, 5e3),
+        _town("Far", 2_000, 5e3, 5e3),
+    ]
+    scene = _scene(towns)
+    projector = cast(
+        render.Projector, _FixedScreen([(400.0, 400.0), (405.0, 400.0), (900.0, 700.0)])
+    )
+    labels = render.LabelPlacer(scene, SETTINGS).place(projector, 1.0, 8)
+    assert {label.town.name: label.position for label in labels} == {
+        "Big": (400.0, 400.0),
+        "Far": (900.0, 700.0),
+    }
+
+
+@pytest.mark.parametrize("fps", [1, 2])
+def test_labels_appear_at_once_when_a_fade_is_under_a_frame(fps: int) -> None:
+    """At frame rates where a fade lasts less than a frame, a label goes
+    straight to full opacity, and straight out again."""
+    town = _town("Town", 5_000, 5e3, 5e3)
+    scene = _scene([town])
+    settings = render.Settings(width=1920, height=1080, fps=fps)
+    screen = _FixedScreen([(960.0, 540.0)])
+    projector = cast(render.Projector, screen)
+    placer = render.LabelPlacer(scene, settings)
+    labels = placer.place(projector, 1.0, 8)
+    assert [label.alpha for label in labels] == [1.0]
+    screen.pixels[0] = (10.0, 540.0)
+    assert placer.place(projector, 1.0, 8) == []
+
+
+def test_fading_labels_follow_their_town_on_screen() -> None:
+    """A label fading out, its town moved into the margin, is drawn where the
+    town now is."""
+    scene = _scene([_town("Town", 5_000, 5e3, 5e3)])
+    screen = _FixedScreen([(960.0, 540.0)])
+    projector = cast(render.Projector, screen)
+    placer = render.LabelPlacer(scene, SETTINGS)
+    _settle(placer, projector, 8)
+    screen.pixels[0] = (1800.0, 400.0)
+    labels = placer.place(projector, 1.0, 8)
+    assert len(labels) == 1
+    assert labels[0].position == (1800.0, 400.0)
+    assert labels[0].alpha == pytest.approx(1.0 - STEP)
+
+
+def test_fading_labels_without_a_screen_position_are_dropped() -> None:
+    """A fading label whose town has no horizontal position on screen is not
+    drawn, even though its opacity has not reached 0."""
+    scene = _scene([_town("Town", 5_000, 5e3, 5e3)])
+    screen = _FixedScreen([(960.0, 540.0)])
+    projector = cast(render.Projector, screen)
+    placer = render.LabelPlacer(scene, SETTINGS)
+    _settle(placer, projector, 8)
+    screen.pixels[0] = (np.nan, 540.0)
+    assert placer.place(projector, 1.0, 8) == []
+    assert placer.alpha["Town"] == pytest.approx(1.0 - STEP)
