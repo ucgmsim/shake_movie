@@ -10,7 +10,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from shake_movie import palette, render
-from shake_movie.cli import plan_movie
+from shake_movie.cli import MoviePlan, plan_movie
 
 LONG_TITLE = "Wednesday 30th September Mw 4.0 earthquake"
 LONG_PLACE = "5 km south-west of Paraparaumu Beach, Kāpiti Coast District"
@@ -367,3 +367,131 @@ def test_fault_plane_edges_are_white_lines_with_a_dark_halo(
     assert (outlined[602, 950] - bare[602, 950]).max() < -10
     # Far from it: untouched.
     np.testing.assert_array_equal(outlined[700, 950], bare[700, 950])
+
+
+@pytest.fixture
+def small_plan(sw4_run: dict[str, Path]) -> tuple[render.Settings, MoviePlan]:
+    """A planned 640 x 360 movie of the fixture run."""
+    settings = render.Settings(width=640, height=360, fps=4)
+    plan = plan_movie(
+        sw4_run["sw4_input"],
+        sw4_run["realisation"],
+        settings,
+        None,
+        None,
+        sw4_run["coastline"],
+        online=False,
+    )
+    return settings, plan
+
+
+def test_final_map_says_shaking_was_felt_unless_told_it_was_weak(
+    small_plan: tuple[render.Settings, MoviePlan],
+) -> None:
+    """On the final map the status line reads "Strongest shaking felt" by
+    default; only `weak=True` swaps in the note that it was too weak."""
+    settings, plan = small_plan
+    frame = dataclasses.replace(plan.frames[-1], peak=1.0, title=0.0)
+    image = np.full((settings.height, settings.width, 3), 60, dtype=np.uint8)
+
+    args = (image, plan.scene, frame, [], [], np.full(2, np.nan), settings)
+    scale = plan.end_card.scale
+    default = render.draw_hud(*args, scale=scale)
+    felt = render.draw_hud(*args, False, scale=scale)
+    weak = render.draw_hud(*args, True, scale=scale)
+    np.testing.assert_array_equal(default, felt)
+    assert not np.array_equal(default, weak)
+
+
+def test_hud_is_the_frame_size_with_no_axes_drawn(
+    small_plan: tuple[render.Settings, MoviePlan],
+) -> None:
+    """The finished frame has the settings' size, and the map's axes leave
+    no spines or ticks around its edges."""
+    settings, plan = small_plan
+    frame = dataclasses.replace(plan.frames[0], kind="intro", title=0.0)
+    for width, height in ((640, 360), (1280, 720)):
+        sized = dataclasses.replace(settings, width=width, height=height)
+        hud = render.draw_hud(
+            np.full((height, width, 3), 128, dtype=np.uint8),
+            plan.scene,
+            frame,
+            [],
+            [],
+            np.full(2, np.nan),
+            sized,
+            scale=plan.end_card.scale,
+        )
+        assert hud.shape == (height, width, 3)
+        assert hud.dtype == np.uint8
+        # The left and right edges halfway down are the bare grey frame.
+        middle = hud[height * 2 // 5 : height * 3 // 5]
+        np.testing.assert_array_equal(middle[:, [0, 1, -2, -1]], 128)
+
+
+def test_top_left_shading_darkens_toward_the_corner(
+    small_plan: tuple[render.Settings, MoviePlan],
+) -> None:
+    """Black is laid over the top left, at 0.6 in the corner, fading as the
+    1.5th power of the distance across 60 % of the width and 26 % of the
+    height."""
+    settings, plan = small_plan
+    w, h = settings.width, settings.height
+    # An intro frame without its title card draws no text at the top left.
+    frame = dataclasses.replace(plan.frames[0], kind="intro", title=0.0)
+    grey = 200
+    hud = render.draw_hud(
+        np.full((h, w, 3), grey, dtype=np.uint8),
+        plan.scene,
+        frame,
+        [],
+        [],
+        np.full(2, np.nan),
+        settings,
+        scale=plan.end_card.scale,
+    ).astype(float)
+    for row, column in ((3, 3), (3, 96), (3, 192), (3, 300), (30, 96), (60, 192)):
+        u = (column + 0.5) / (0.6 * w)
+        v = (row + 0.5) / (0.26 * h)
+        alpha = 0.6 * (1 - u) ** 1.5 * (1 - v) ** 1.5
+        np.testing.assert_allclose(
+            hud[row, column], grey * (1 - alpha), atol=3, err_msg=f"{row, column}"
+        )
+    # Beyond the shaded strip, the frame is untouched.
+    np.testing.assert_array_equal(hud[int(0.3 * h), w // 4], grey)
+
+
+def test_slip_is_blended_at_what_remains_before_the_final_map(
+    small_plan: tuple[render.Settings, MoviePlan],
+) -> None:
+    """Partway to the final map, the slip cells are blended in at one less
+    the way there: the same as blending them into the frame by hand."""
+    settings, plan = small_plan
+    frame = next(f for f in plan.frames if f.kind == "simulation")
+    square = np.array(
+        [[[250.0, 150.0], [390.0, 150.0], [390.0, 230.0], [250.0, 230.0]]]
+    )
+    slip = render.SlipCells(square, np.array([[1.0, 0.2, 0.0, 0.85]]))
+    image = np.full((settings.height, settings.width, 3), 90, dtype=np.uint8)
+
+    def _hud(
+        base: npt.NDArray[np.uint8], peak: float, cells: render.SlipCells | None
+    ) -> npt.NDArray[np.uint8]:
+        """Draw `base` at `peak` of the way to the final map."""
+        return render.draw_hud(
+            base,
+            plan.scene,
+            dataclasses.replace(frame, peak=peak),
+            [],
+            [],
+            np.full(2, np.nan),
+            settings,
+            scale=plan.end_card.scale,
+            slip=cells,
+        )
+
+    for peak in (0.0, 0.3, 0.7):
+        by_hand = _hud(render._blend_slip(image, slip, 1 - peak), peak, None)
+        np.testing.assert_array_equal(
+            _hud(image, peak, slip), by_hand, err_msg=str(peak)
+        )
