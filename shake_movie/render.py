@@ -61,6 +61,8 @@ FAR_CLIP = 3e6
 OVERLAY_OFFSET = (-1.0, -1.0)
 """Polygon offset (slope factor, depth units) pulling the shaking toward the
 camera: lifting it alone leaves steep terrain poking through it far out."""
+FAULT_LIFT = 80.0
+"""Height (m, after exaggeration) the fault is drawn above the ground."""
 FILL_CLOSING = 1.0
 """Gap (pixels) closed between neighbouring fault planes' fills."""
 PLANE_FILL, FINAL_PLANE_FILL = 0.12, 0.4
@@ -1296,6 +1298,55 @@ def waves(
     return scale.level(velocity * (scale.high / max(reference, 1e-30)))
 
 
+def _drape(
+    scene: Scene,
+    projector: Projector,
+    points: npt.NDArray[np.float64],
+    exaggeration: float,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Drape ground points and project them, with whether each is seen.
+
+    Parameters
+    ----------
+    scene : Scene
+        The scene.
+    projector : Projector
+        The frame's projection.
+    points : np.ndarray
+        Ground points (m), shape (n, 2).
+    exaggeration : float
+        Vertical exaggeration.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Screen points, shape (n, 2), and whether each is in view: on screen
+        and not hidden by the terrain.
+    """
+    z = scene.height_at(points[:, 0], points[:, 1]) * exaggeration + FAULT_LIFT
+    screen = projector(np.column_stack([points, z]))
+    seen = visible(scene, projector.position, points, exaggeration)
+    return screen, seen & np.isfinite(screen[:, 0])
+
+
+def _runs(mask: npt.NDArray[np.bool_]) -> list[npt.NDArray[np.int64]]:
+    """Split the indices where `mask` holds into consecutive runs.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask.
+
+    Returns
+    -------
+    list[np.ndarray]
+        The runs of consecutive indices where `mask` holds, longer than one.
+    """
+    indices = np.flatnonzero(mask)
+    gaps = np.flatnonzero(np.diff(indices) > 1) + 1
+    return [run for run in np.split(indices, gaps) if run.size > 1]
+
+
 def fault_lines(
     scene: Scene, projector: Projector, time: float, exaggeration: float
 ) -> list[tuple[npt.NDArray[np.float64], str, float]]:
@@ -1321,22 +1372,12 @@ def fault_lines(
         return []
     lines = []
     for line, start in scene.rupture.segments:
-        z = scene.height_at(line[:, 0], line[:, 1]) * exaggeration + 80.0
-        screen = projector(np.column_stack([line, z]))
-        seen = visible(scene, projector.position, line, exaggeration) & np.isfinite(
-            screen[:, 0]
-        )
+        screen, seen = _drape(scene, projector, line, exaggeration)
         for mask, colour, width in (
             (seen, "#6b6660", 2.5),
             (seen & (start <= time), "#ffffff", 5.0),
         ):
-            indices = np.flatnonzero(mask)
-            gaps = np.flatnonzero(np.diff(indices) > 1) + 1
-            lines.extend(
-                (screen[run], colour, width)
-                for run in np.split(indices, gaps)
-                if run.size > 1
-            )
+            lines.extend((screen[run], colour, width) for run in _runs(mask))
     return lines
 
 
@@ -1379,24 +1420,9 @@ def fault_planes(
     if scene.rupture.is_point:
         return FaultPlanes([], [])
 
-    def _project(
-        points: npt.NDArray[np.float64],
-    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
-        """Drape ground points and project them, with whether each is seen."""
-        z = scene.height_at(points[:, 0], points[:, 1]) * exaggeration + 80.0
-        screen = projector(np.column_stack([points, z]))
-        seen = visible(scene, projector.position, points, exaggeration)
-        return screen, seen & np.isfinite(screen[:, 0])
-
-    def _runs(mask: npt.NDArray[np.bool_]) -> list[npt.NDArray[np.int64]]:
-        """Split the indices where `mask` holds into consecutive runs."""
-        indices = np.flatnonzero(mask)
-        gaps = np.flatnonzero(np.diff(indices) > 1) + 1
-        return [run for run in np.split(indices, gaps) if run.size > 1]
-
     pieces = []
     for outline in scene.rupture.planes:
-        screen, seen = _project(outline)
+        screen, seen = _drape(scene, projector, outline, exaggeration)
         n = len(outline) // 2
         top, bottom = screen[:n], screen[n:][::-1]
         pieces.extend(
@@ -1418,7 +1444,7 @@ def fault_planes(
     ]
     edges = []
     for ring in scene.rupture.footprint():
-        screen, seen = _project(ring)
+        screen, seen = _drape(scene, projector, ring, exaggeration)
         edges.extend(screen[run] for run in _runs(seen))
     return FaultPlanes(fills, edges)
 
@@ -1525,11 +1551,7 @@ def fault_slip(
     for corners in slip.corners:
         rows, columns = corners.shape[0] - 1, corners.shape[1] - 1
         flat = corners.reshape(-1, 2)
-        z = scene.height_at(flat[:, 0], flat[:, 1]) * exaggeration + 80.0
-        screen = projector(np.column_stack([flat, z]))
-        seen = visible(scene, projector.position, flat, exaggeration) & np.isfinite(
-            screen[:, 0]
-        )
+        screen, seen = _drape(scene, projector, flat, exaggeration)
         screen = screen.reshape(rows + 1, columns + 1, 2)
         seen = seen.reshape(rows + 1, columns + 1)
         cell = level[offset : offset + rows * columns].reshape(rows, columns)
