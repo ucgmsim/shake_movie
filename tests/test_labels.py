@@ -524,3 +524,26 @@ def test_fading_labels_without_a_screen_position_are_dropped() -> None:
     screen.pixels[0] = (np.nan, 540.0)
     assert placer.place(projector, 1.0, 8) == []
     assert placer.alpha["Town"] == pytest.approx(1.0 - STEP)
+
+
+def test_labels_outside_the_domain_fade_out_when_the_final_map_starts() -> None:
+    """A town outside the domain, labelled during the waves, fades out over
+    the first frames of the final map instead of vanishing at once."""
+    inside = _town("Inside", 50_000, 5e3, 5e3)
+    outside = _town("Outside", 50_000, 1.5e3, 5e3)
+    scene = _scene([inside, outside])
+    placer = render.LabelPlacer(scene, SETTINGS)
+    projector = _projector(scene, distance=20e3)
+    labels = _settle(placer, projector, 8)
+    assert {label.town.name: label.alpha for label in labels} == {
+        "Inside": 1.0,
+        "Outside": 1.0,
+    }
+    words: dict[str, str | None] = {"Inside": "Light"}
+    labels = placer.place(projector, 1.0, 14, words)
+    alphas = {label.town.name: label.alpha for label in labels}
+    assert alphas["Inside"] == 1.0
+    assert alphas["Outside"] == pytest.approx(1 - STEP)
+    labels = _settle(placer, projector, 14, words)
+    assert _names(labels) == {"Inside"}
+    assert placer.alpha["Outside"] == 0.0

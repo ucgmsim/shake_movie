@@ -371,11 +371,7 @@ class LabelPlacer:
         """
         settings = self.settings
         scale = settings.width / 1920
-        towns = [
-            town
-            for town in self.candidates
-            if words is None or self.in_domain[town.name]
-        ]
+        towns = self.candidates
         if not towns:
             return []
         ground = np.array([[town.easting, town.northing] for town in towns])
@@ -394,6 +390,8 @@ class LabelPlacer:
         for k in order:
             town = towns[k]
             sx, sy = screen[k]
+            if words is not None and not self.in_domain[town.name]:
+                continue
             if len(shown) >= limit or not seen[k] or not np.isfinite(sx):
                 continue
             if not (
