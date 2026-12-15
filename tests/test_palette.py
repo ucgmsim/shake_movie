@@ -159,7 +159,7 @@ def test_pgv_to_mmi_returns_float32_of_the_input_shape() -> None:
 
 def test_colour_maps_are_named() -> None:
     """The colour maps carry their names, as matplotlib reports them."""
-    assert palette.land_cmap().name == "land"
+    assert palette.land_cmap(palette.LAND_STOPS).name == "land"
     assert palette.shaking_cmap().name == "shaking"
 
 
@@ -167,7 +167,7 @@ def test_land_cmap_runs_through_the_elevation_stops() -> None:
     """Each stop's colour sits at its elevation over the highest stop."""
     from matplotlib.colors import to_rgba
 
-    cmap = palette.land_cmap()
+    cmap = palette.land_cmap(palette.LAND_STOPS)
     top = palette.LAND_STOPS[-1][0]
     for elevation, colour in palette.LAND_STOPS:
         np.testing.assert_allclose(cmap(elevation / top), to_rgba(colour), atol=1 / 255)

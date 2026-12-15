@@ -11,6 +11,7 @@ import shapely
 
 from shake_movie import palette, scene
 from shake_movie.realisation import Realisation
+from shake_movie.region import NEW_ZEALAND, NZTM
 from shake_movie.sw4_images import GridGeometry, read_image
 
 DATA = Path(__file__).parent / "data" / "sw4_images"
@@ -18,7 +19,7 @@ DATA = Path(__file__).parent / "data" / "sw4_images"
 
 def test_rupture_follows_the_srf(sw4_run: dict[str, Path]) -> None:
     """The fault is the SRF's top row, rupturing when its column first slips."""
-    rupture = scene.Rupture.from_srf(sw4_run["srf"])
+    rupture = scene.Rupture.from_srf(sw4_run["srf"], NZTM)
     assert len(rupture.segments) == 1
     line, start = rupture.segments[0]
     assert line.shape == (11, 2)
@@ -38,7 +39,7 @@ def test_tiny_ruptures_are_points(tmp_path: Path) -> None:
         tmp_path / "point.h5",
         [(lon, np.full_like(lon, -43.0), np.ones_like(lon), np.zeros_like(lon))],
     )
-    assert scene.Rupture.from_srf(srf).is_point
+    assert scene.Rupture.from_srf(srf, NZTM).is_point
 
 
 def _slipping_plane(
@@ -61,7 +62,7 @@ def _slipping_plane(
 def test_slip_follows_each_points_pulse(tmp_path: Path) -> None:
     """Each cell slips from its onset through its pulse to its total."""
     srf, _, slip = _slipping_plane(tmp_path)
-    history = scene.Rupture.from_srf(srf).slip
+    history = scene.Rupture.from_srf(srf, NZTM).slip
     assert history is not None
     (corners,) = history.corners
     assert corners.shape == (4, 5, 2)
@@ -81,7 +82,7 @@ def test_large_srfs_slip_in_blocks(
     """Past `MAX_SLIP_CELLS` points, cells are blocks with their mean slip."""
     monkeypatch.setattr(scene, "MAX_SLIP_CELLS", 4)
     srf, _, _ = _slipping_plane(tmp_path, nstk=6, ndip=4)
-    history = scene.Rupture.from_srf(srf).slip
+    history = scene.Rupture.from_srf(srf, NZTM).slip
     assert history is not None
     (corners,) = history.corners
     # 24 points over at most 4 cells: blocks of 3 x 3, the last ones short.
@@ -97,7 +98,7 @@ def test_srfs_without_slip_rates_have_no_slip(tmp_path: Path) -> None:
         tmp_path / "plain.h5",
         [(lon, np.full_like(lon, -43.0), np.ones_like(lon), np.zeros_like(lon))],
     )
-    assert scene.Rupture.from_srf(srf).slip is None
+    assert scene.Rupture.from_srf(srf, NZTM).slip is None
 
 
 def test_multiple_planes_become_segments(tmp_path: Path) -> None:
@@ -114,7 +115,9 @@ def test_multiple_planes_become_segments(tmp_path: Path) -> None:
                 np.arange(lon.size, dtype=float).reshape(lon.shape),
             )
         )
-    rupture = scene.Rupture.from_srf(fake_sw4.write_srf(tmp_path / "two.h5", planes))
+    rupture = scene.Rupture.from_srf(
+        fake_sw4.write_srf(tmp_path / "two.h5", planes), NZTM
+    )
     assert len(rupture.segments) == 2
     assert all(len(line) == 6 for line, _ in rupture.segments)
 
@@ -127,7 +130,7 @@ def test_planes_outline_their_surface_projection(tmp_path: Path) -> None:
         tmp_path / "dipping.h5",
         [(lon, lat, np.arange(3.0)[:, None] + np.zeros_like(lon), np.zeros_like(lon))],
     )
-    rupture = scene.Rupture.from_srf(srf)
+    rupture = scene.Rupture.from_srf(srf, NZTM)
     (outline,) = rupture.planes
     line, _ = rupture.segments[0]
     assert outline.shape == (12, 2)
@@ -148,7 +151,9 @@ def test_footprint_outlines_neighbouring_planes_as_one(tmp_path: Path) -> None:
         planes.append(
             (lon, lat, np.arange(3.0)[:, None] + np.zeros_like(lon), np.zeros_like(lon))
         )
-    rupture = scene.Rupture.from_srf(fake_sw4.write_srf(tmp_path / "bend.h5", planes))
+    rupture = scene.Rupture.from_srf(
+        fake_sw4.write_srf(tmp_path / "bend.h5", planes), NZTM
+    )
     (ring,) = rupture.footprint()
     np.testing.assert_allclose(ring[0], ring[-1])
     spacing = np.hypot(*np.diff(ring, axis=0).T)
@@ -156,22 +161,24 @@ def test_footprint_outlines_neighbouring_planes_as_one(tmp_path: Path) -> None:
 
 
 def test_gmt_and_wkb_coastlines_agree(tmp_path: Path, geometry: GridGeometry) -> None:
-    """Both coastline formats load as NZTM land polygons."""
+    """Both coastline formats load as map land polygons."""
     from conftest import write_square_coastline
 
-    gmt = scene.load_coastline(write_square_coastline(tmp_path / "coast.gmt", geometry))
+    gmt = scene.load_coastline(
+        write_square_coastline(tmp_path / "coast.gmt", geometry), NZTM
+    )
     wkb = tmp_path / "coast.wkb.gz"
     with gzip.open(wkb, "wb") as handle:
         handle.write(shapely.to_wkb(gmt))
-    assert scene.load_coastline(wkb).equals(gmt)
+    assert scene.load_coastline(wkb, NZTM).equals(gmt)
     assert gmt.area == pytest.approx(30e3 * 60e3, rel=0.01)
     min_e, min_n, _, _ = gmt.bounds
     assert 1.4e6 < min_e < 1.6e6 and 5.1e6 < min_n < 5.2e6
 
 
 def test_towns_are_loaded_largest_first() -> None:
-    """The vendored town list loads in NZTM, largest first."""
-    towns = scene.load_towns()
+    """The vendored town list loads in map coordinates, largest first."""
+    towns = scene.load_towns(NEW_ZEALAND, NZTM)
     assert towns[0].population >= towns[-1].population
     christchurch = next(town for town in towns if town.name == "Christchurch")
     assert christchurch.easting == pytest.approx(1570700, abs=3000)
@@ -181,7 +188,7 @@ def test_towns_are_loaded_largest_first() -> None:
 
 def test_vendored_lakes_cover_inland_and_coastal_lakes() -> None:
     """The vendored lakes include high inland lakes and coastal lagoons."""
-    lakes = scene.load_lakes()
+    lakes = scene.load_water(NEW_ZEALAND, NZTM)
     assert lakes.is_valid
     taupo = shapely.Point(1_855_800, 5_700_800)
     te_waihora = shapely.Point(1_560_400, 5_151_600)
@@ -191,11 +198,11 @@ def test_vendored_lakes_cover_inland_and_coastal_lakes() -> None:
 
 def test_vendored_water_and_roads() -> None:
     """Rivers join the lakes, and roads are the state highway network."""
-    water = scene.load_water()
+    water = scene.load_water(NEW_ZEALAND, NZTM)
     assert water.is_valid
     assert water.contains(shapely.Point(1_514_400, 5_221_070))  # Waimakariri
     assert water.contains(shapely.Point(1_855_800, 5_700_800))  # Taupō
-    roads = scene.load_roads()
+    roads = scene.load_roads(NEW_ZEALAND, NZTM)
     assert roads.geom_type == "MultiLineString"
     assert 10_000e3 < roads.length < 12_500e3
     assert roads.distance(shapely.Point(1_570_700, 5_180_200)) < 3e3  # Christchurch
@@ -234,15 +241,19 @@ def test_scene_on_sw4_output(sw4_run: dict[str, Path], geometry: GridGeometry) -
     """The scene lines SW4's terrain, the domain and the map up."""
     topo = read_image(DATA / "topo.cycle=00.z=0.topo.sw4img.h5")
     info = Realisation.read(sw4_run["realisation"])
+    coastline = scene.load_coastline(sw4_run["coastline"], NZTM)
     built = scene.build_scene(
         geometry,
         topo.values,
         topo.grid_size,
         info.domain,
-        scene.load_coastline(sw4_run["coastline"]),
-        scene.load_water(),
-        scene.load_roads(),
-        scene.Rupture.from_srf(sw4_run["srf"]),
+        coastline,
+        coastline,
+        scene.load_water(NEW_ZEALAND, NZTM),
+        scene.load_roads(NEW_ZEALAND, NZTM),
+        scene.load_towns(NEW_ZEALAND, NZTM),
+        NEW_ZEALAND,
+        scene.Rupture.from_srf(sw4_run["srf"], NZTM),
         "Mw 6.0 earthquake",
         "Somewhere",
         False,
@@ -253,11 +264,11 @@ def test_scene_on_sw4_output(sw4_run: dict[str, Path], geometry: GridGeometry) -
     # Relief is drawn over the domain only; the absorbing layer is flat map.
     i, j = built.mesh_index
     assert i.min() >= 10 and i.max() <= 30 and j.min() >= 10 and j.max() <= 40
-    hill_e, hill_n = geometry.to_nztm(14e3, 33e3)
+    hill_e, hill_n = geometry.to_map(14e3, 33e3)
     # Draping heights are resampled at 500 m, which rounds off the 2 km wide peak.
     assert built.height_at(hill_e, hill_n) == pytest.approx(1000.0, rel=0.15)
-    assert built.height_at(*geometry.to_nztm(14e3, 38e3)) < 200.0
-    sea_e, sea_n = geometry.to_nztm(35e3, 33e3)
+    assert built.height_at(*geometry.to_map(14e3, 38e3)) < 200.0
+    sea_e, sea_n = geometry.to_map(35e3, 33e3)
     assert built.height_at(sea_e, sea_n) == 0.0
     # Shaking is faint at sea and absent outside the domain.
     levels = np.array([0.0, scene.palette.SEA_SHAKING_OPACITY, 1.0])
@@ -276,7 +287,7 @@ def test_inset_outline_keeps_only_large_islands_on_the_mainland_map() -> None:
             shapely.box(2_500_000, 5_000_000, 2_600_000, 5_100_000),  # the Chathams
         ]
     )
-    outline = scene.inset_outline(coastline)
+    outline = scene.inset_outline(coastline, NEW_ZEALAND.inset_bounds)
     assert len(outline) == 1
     assert outline[0].shape[1] == 2
     assert outline[0][:, 0].min() == pytest.approx(1_500_000)
@@ -393,7 +404,7 @@ def test_points_without_a_pulse_slip_all_at_once() -> None:
     points = _srf_points([2.0, 3.0, 4.0, 0.0], [0, 2, 2, 0], [1.0, 0.0, 0.0, 0.0])
     # Point 1 has a 1 s pulse; point 2's two rates are both zero.
     rates = np.array([1.0, 1.0, 0.0, 0.0], np.float32)
-    history = scene.Slip.from_points(points, rates, [(2, 2)])
+    history = scene.Slip.from_points(points, rates, [(2, 2)], NZTM)
     assert history is not None
     np.testing.assert_allclose(history.duration, [0.0, 1.0, 0.0, 0.0])
     np.testing.assert_allclose(history.at(0.5), [0.0, 1.5, 4.0, 0.0], rtol=1e-4)
@@ -405,9 +416,9 @@ def test_planes_too_thin_have_no_slip() -> None:
     """A plane only one point down dip or along strike has no cells to draw."""
     points = _srf_points([1.0] * 4, [0] * 4, [0.0] * 4)
     rates = np.zeros(0, np.float32)
-    assert scene.Slip.from_points(points, rates, [(1, 4)]) is None
-    assert scene.Slip.from_points(points, rates, [(4, 1)]) is None
-    assert scene.Slip.from_points(points, rates, [(2, 2)]) is not None
+    assert scene.Slip.from_points(points, rates, [(1, 4)], NZTM) is None
+    assert scene.Slip.from_points(points, rates, [(4, 1)], NZTM) is None
+    assert scene.Slip.from_points(points, rates, [(2, 2)], NZTM) is not None
 
 
 def _map_slope(azimuth: float, spacing: float) -> np.ndarray:
@@ -452,8 +463,10 @@ def test_tint_colours_sea_and_lakes() -> None:
     water[:, 10] = 1.0
     water[:, 100] = 1.0
 
-    rgb = scene.tint(elevation, land, water, None, spacing)
-    dry = scene.tint(elevation, land, np.zeros_like(water), None, spacing)
+    rgb = scene.tint(elevation, land, water, None, spacing, palette.LAND_STOPS)
+    dry = scene.tint(
+        elevation, land, np.zeros_like(water), None, spacing, palette.LAND_STOPS
+    )
 
     np.testing.assert_allclose(rgb[0, 10], scene.hex_rgb(palette.LAKE), atol=1e-6)
     np.testing.assert_allclose(rgb[0, 100], dry[0, 100])
@@ -463,7 +476,9 @@ def test_tint_colours_sea_and_lakes() -> None:
 
     flat = np.full_like(elevation, np.sin(np.radians(scene.LIGHT_ALTITUDE)))
     np.testing.assert_allclose(
-        scene.tint(elevation, land, water, flat, spacing), rgb, atol=1e-6
+        scene.tint(elevation, land, water, flat, spacing, palette.LAND_STOPS),
+        rgb,
+        atol=1e-6,
     )
 
 
@@ -518,7 +533,7 @@ def test_slip_grows_linearly_through_pulses_shorter_and_longer_than_a_second() -
     """Constant slip rates slip each point in proportion to how much of its
     pulse has passed: nothing at its onset, all of it once its pulse is over."""
     points, rates = _pulsed_points()
-    history = scene.Slip.from_points(points, rates, [(2, 2)])
+    history = scene.Slip.from_points(points, rates, [(2, 2)], NZTM)
     assert history is not None
     np.testing.assert_allclose(history.duration, [0.5, 2.0, 0.0, 1.0])
 
@@ -541,7 +556,7 @@ def test_slip_of_a_plane_drawn_as_a_single_cell(
     """When the whole plane is one block, its one cell slips the points' mean."""
     monkeypatch.setattr(scene, "MAX_SLIP_CELLS", 1)
     points, rates = _pulsed_points()
-    history = scene.Slip.from_points(points, rates, [(2, 2)])
+    history = scene.Slip.from_points(points, rates, [(2, 2)], NZTM)
     assert history is not None
     (corners,) = history.corners
     assert corners.shape == (2, 2, 2)

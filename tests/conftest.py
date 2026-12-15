@@ -10,6 +10,7 @@ import numpy.typing as npt
 import pytest
 from pyproj import Transformer
 
+from shake_movie.region import NZTM
 from shake_movie.sw4_images import GridGeometry
 
 DATA = Path(__file__).parent / "data" / "sw4_images"
@@ -19,15 +20,15 @@ SPACING = 1000.0
 @pytest.fixture
 def geometry() -> GridGeometry:
     """The geometry of SW4's fixture grid (40 x 50 km, rotated 30 degrees)."""
-    return GridGeometry.from_sw4_input(DATA / "input.sw4")
+    return GridGeometry.from_sw4_input(DATA / "input.sw4", NZTM)
 
 
 def _lon_lat(geometry: GridGeometry, x: float, y: float) -> tuple[float, float]:
     """Longitude and latitude of an SW4 grid point."""
-    easting, northing = geometry.to_nztm(x, y)
-    lon, lat = Transformer.from_crs("EPSG:2193", "EPSG:4326", always_xy=True).transform(
-        easting, northing
-    )
+    easting, northing = geometry.to_map(x, y)
+    lon, lat = Transformer.from_crs(
+        geometry.crs, "EPSG:4326", always_xy=True
+    ).transform(easting, northing)
     return float(lon), float(lat)
 
 
@@ -73,10 +74,42 @@ def write_measures(
     )
 
 
+NZ_GRID: dict[str, float | str] = {
+    "x": 40000,
+    "y": 50000,
+    "z": 24000,
+    "h": 1000,
+    "lat": -43.5,
+    "lon": 172.5,
+    "az": 30,
+    "proj": "tmerc",
+    "ellps": "GRS80",
+    "lon_p": 173,
+    "lat_p": 0,
+    "scale": 0.9996,
+}
+"""The `grid` command SW4's fixture images were written with."""
+
+
 @pytest.fixture
-def sw4_run(tmp_path: Path, geometry: GridGeometry) -> dict[str, Path]:
-    """A complete SW4 run: SW4's fixture images, an SRF, a realisation and
-    an input file pointing at them."""
+def sw4_run(tmp_path: Path) -> dict[str, Path]:
+    """A complete SW4 run in New Zealand."""
+    return write_run(tmp_path, NZ_GRID, NZTM)
+
+
+def write_run(
+    tmp_path: Path,
+    grid: dict[str, float | str],
+    crs: str,
+    metadata: dict[str, object] | None = None,
+    domain_crs: str | None = None,
+) -> dict[str, Path]:
+    """Write a complete SW4 run: SW4's fixture images, an SRF, a realisation and
+    an input file pointing at them. `crs` places it on the ground, and
+    `domain_crs` is what its realisation says, if anything."""
+    geometry = GridGeometry.from_grid_command(
+        {key: str(value) for key, value in grid.items()}, crs
+    )
     images = tmp_path / "images"
     images.mkdir()
     for path in DATA.glob("*.sw4img.h5"):
@@ -105,21 +138,9 @@ def sw4_run(tmp_path: Path, geometry: GridGeometry) -> dict[str, Path]:
         {"fault": 6.0},
         [(lat, lon) for lon, lat in corners],
         coastline,
+        metadata,
+        domain_crs,
     )
-    grid = {
-        "x": 40000,
-        "y": 50000,
-        "z": 24000,
-        "h": 1000,
-        "lat": -43.5,
-        "lon": 172.5,
-        "az": 30,
-        "proj": "tmerc",
-        "ellps": "GRS80",
-        "lon_p": 173,
-        "lat_p": 0,
-        "scale": 0.9996,
-    }
     sw4_input = fake_sw4.write_sw4_input(tmp_path / "sw4.in", images, srf, grid)
     return {
         "sw4_input": sw4_input,

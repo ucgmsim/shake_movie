@@ -58,9 +58,9 @@ class Shot:
     """A camera placement."""
 
     easting: float
-    """NZTM easting of the point looked at (m)."""
+    """Map easting of the point looked at (m)."""
     northing: float
-    """NZTM northing of the point looked at (m)."""
+    """Map northing of the point looked at (m)."""
     distance: float
     """Distance from the camera to that point (m)."""
     pitch: float
@@ -143,14 +143,14 @@ def extents(
     Parameters
     ----------
     points : np.ndarray
-        NZTM points, `(n, 2)`.
+        Map points, `(n, 2)`.
     heading : float
         Camera heading (degrees).
 
     Returns
     -------
     centre : np.ndarray
-        NZTM centre of the points' screen-aligned bounding box.
+        Map centre of the points' screen-aligned bounding box.
     width : float
         Extent across the screen (m).
     depth : float
@@ -178,7 +178,7 @@ def choose_heading(
     towns : list[Town]
         Candidate towns.
     domain : np.ndarray
-        NZTM corners of the simulated domain.
+        Map corners of the simulated domain.
 
     Returns
     -------
@@ -287,11 +287,11 @@ def plan_camera(
     rupture : Rupture
         The rupture.
     domain : np.ndarray
-        NZTM corners of the simulated domain.
+        Map corners of the simulated domain.
     towns : list[Town]
         Candidate towns, for the heading.
     felt : Callable[[float], np.ndarray]
-        NZTM points on land moving at `FELT_FRACTION` of the strongest ground
+        Map points on land moving at `FELT_FRACTION` of the strongest ground
         velocity or more at a time, `(n, 2)`.
     end_time : float
         End of the simulation (s).
@@ -368,7 +368,7 @@ def map_shot(domain: npt.NDArray[np.float64], aspect: float) -> Shot:
     Parameters
     ----------
     domain : np.ndarray
-        NZTM corners of the simulated domain.
+        Map corners of the simulated domain.
     aspect : float
         Frame width over height.
 
@@ -414,7 +414,7 @@ def timeline(
     path : CameraPath
         The camera path through the simulation.
     domain : np.ndarray
-        NZTM corners of the simulated domain.
+        Map corners of the simulated domain.
     end_time : float
         End of the simulation (s).
     fps : int

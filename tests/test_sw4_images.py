@@ -19,6 +19,7 @@ import pytest
 from pyproj import Transformer
 
 from shake_movie import sw4_images
+from shake_movie.region import NZTM
 
 DATA = Path(__file__).parent / "data" / "sw4_images"
 SPACING = 1000.0
@@ -27,7 +28,7 @@ SPACING = 1000.0
 @pytest.fixture
 def geometry() -> sw4_images.GridGeometry:
     """The fixture grid's geometry."""
-    return sw4_images.GridGeometry.from_sw4_input(DATA / "input.sw4")
+    return sw4_images.GridGeometry.from_sw4_input(DATA / "input.sw4", NZTM)
 
 
 def test_image_orientation_matches_sw4_axes() -> None:
@@ -89,7 +90,8 @@ def test_projection_keeps_the_scale_factors_digits() -> None:
     """The scale factor keeps the 15 digits SW4 writes, not six: 1e-6 is a
     metre over a 1000 km grid."""
     geometry = sw4_images.GridGeometry.from_grid_command(
-        {"proj": "tmerc", "lon": "172", "lat": "-43", "scale": "0.99961234567"}
+        {"proj": "tmerc", "lon": "172", "lat": "-43", "scale": "0.99961234567"},
+        NZTM,
     )
     assert geometry.projection == "+proj=tmerc +k_0=0.99961234567"
 
@@ -101,20 +103,18 @@ def test_georeferencing_matches_sw4_lat_lon(
     lat = sw4_images.read_image(DATA / "lat.cycle=00.z=0.lat.sw4img.h5").values
     lon = sw4_images.read_image(DATA / "lon.cycle=00.z=0.lon.sw4img.h5").values
     i, j = np.meshgrid(*map(np.arange, lat.shape), indexing="ij")
-    easting, northing = geometry.to_nztm(i * SPACING, j * SPACING)
-    to_nztm = Transformer.from_crs(
-        sw4_images.SW4_GEOGRAPHIC_CRS, sw4_images.NZTM, always_xy=True
-    )
-    sw4_easting, sw4_northing = to_nztm.transform(lon, lat)
+    easting, northing = geometry.to_map(i * SPACING, j * SPACING)
+    to_map = Transformer.from_crs(sw4_images.SW4_GEOGRAPHIC_CRS, NZTM, always_xy=True)
+    sw4_easting, sw4_northing = to_map.transform(lon, lat)
     error = np.hypot(easting - sw4_easting, northing - sw4_northing)
     assert error.max() < 2.0
 
 
-def test_from_nztm_inverts_to_nztm(geometry: sw4_images.GridGeometry) -> None:
-    """Grid coordinates survive a round trip through NZTM."""
+def test_from_map_inverts_to_map(geometry: sw4_images.GridGeometry) -> None:
+    """Grid coordinates survive a round trip through map coordinates."""
     x = np.array([0.0, 12_345.0, 40_000.0])
     y = np.array([0.0, 31_000.0, 50_000.0])
-    back_x, back_y = geometry.from_nztm(*geometry.to_nztm(x, y))
+    back_x, back_y = geometry.from_map(*geometry.to_map(x, y))
     np.testing.assert_allclose(back_x, x, atol=1e-3)
     np.testing.assert_allclose(back_y, y, atol=1e-3)
 
@@ -122,7 +122,7 @@ def test_from_nztm_inverts_to_nztm(geometry: sw4_images.GridGeometry) -> None:
 def test_grid_without_projection_is_rejected() -> None:
     """A grid with no map projection cannot be placed on a map."""
     with pytest.raises(ValueError, match="proj"):
-        sw4_images.GridGeometry.from_grid_command({"x": "1000", "h": "100"})
+        sw4_images.GridGeometry.from_grid_command({"x": "1000", "h": "100"}, NZTM)
 
 
 def _write_ramp(directory: Path, cycle: int, time: float) -> Path:

@@ -143,7 +143,9 @@ def test_inset_map_sits_in_the_bottom_right_below_the_compass(
         scale=plan.end_card.scale,
     ).astype(int)
     s = settings.width / 1920
-    left, top, width, height = render.inset_box(s, settings.width, settings.height)
+    left, top, width, height = render.inset_box(
+        scene.inset_bounds, s, settings.width, settings.height
+    )
     assert left + width < settings.width and top + height < settings.height
     # Red right of the legend (whose colour bar runs through red) is the domain.
     half = settings.width // 2

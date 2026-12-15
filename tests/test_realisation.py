@@ -82,12 +82,12 @@ def test_read_realisation_picks_first_coastline_layer(tmp_path: Path) -> None:
 
 
 def test_read_realisation_values(tmp_path: Path) -> None:
-    """Name, combined magnitude and NZTM domain corners are read exactly."""
+    """Name, combined magnitude and map domain corners are read exactly."""
     info = Realisation.read(_write_realisation(tmp_path / "r.json", None))
     assert info.name == "minimal"
     assert info.magnitude == pytest.approx(6.0 + 2 / 3 * np.log10(2))
-    to_nztm = Transformer.from_crs("EPSG:4326", "EPSG:2193", always_xy=True)
-    easting, northing = to_nztm.transform(
+    to_map = Transformer.from_crs("EPSG:4326", "EPSG:2193", always_xy=True)
+    easting, northing = to_map.transform(
         [172.0, 173.0, 173.0, 172.0], [-43.0, -43.0, -44.0, -44.0]
     )
     np.testing.assert_allclose(info.domain, np.column_stack([easting, northing]))

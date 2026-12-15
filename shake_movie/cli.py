@@ -144,13 +144,13 @@ def _cores() -> int:
 
 
 def _coastline(given: Path | None, realisation: Realisation) -> Path:
-    """Choose the coastline: given, the velocity model's, or LINZ's."""
+    """Choose the coastline: given, the velocity model's, or the region's."""
     if given is not None:
         return given
     if realisation.coastline is not None and realisation.coastline.exists():
         return realisation.coastline
-    logger.info("Downloading LINZ's coastline (cached for later movies)")
-    return scene.download_coastline()
+    logger.info("Using %s's own coastline", realisation.region.name)
+    return scene.region_coastline(realisation.region)
 
 
 def _town_words(
@@ -163,7 +163,7 @@ def _town_words(
     stride = shake_scene.wave_stride
     words: dict[str, str | None] = {}
     for town in shake_scene.towns[: render.LABEL_CANDIDATES]:
-        x, y = geometry.from_nztm(town.easting, town.northing)
+        x, y = geometry.from_map(town.easting, town.northing)
         i, j = (
             round(float(x) / (spacing * stride)),
             round(float(y) / (spacing * stride)),
@@ -216,7 +216,7 @@ def end_card(
         pgv = (strongest[::stride, ::stride] * render.CMS_PER_MS).astype(np.float32)
     else:
         pgv = intensity_measures.interpolate_pgv(
-            intensity_measures.read_pgv(measures),
+            intensity_measures.read_pgv(measures, geometry.crs),
             shake_scene.wave_easting,
             shake_scene.wave_northing,
         ).astype(np.float32)
@@ -312,7 +312,7 @@ def plan_movie(
     srf : Path | None
         The SRF SW4 ran, if not its `rupturehdf5` file.
     coastline : Path | None
-        Land polygons; defaults to the velocity model's, else LINZ's.
+        Land polygons; defaults to the velocity model's, else the region's.
     online : bool
         Whether to ask GeoNet and Nominatim for the date and place.
     measures : Path | None
@@ -331,7 +331,9 @@ def plan_movie(
         If the SW4 run lacks the images a movie needs.
     """
     commands = parse_sw4_input(sw4_input)
-    geometry = GridGeometry.from_grid_command(commands["grid"][0])
+    info = Realisation.read(realisation)
+    crs, region = info.crs, info.region
+    geometry = GridGeometry.from_grid_command(commands["grid"][0], crs)
     directory = images or Path(commands["fileio"][0]["path"])
     topo = _images(commands, directory, "topo")
     shape = read_image_shape(topo[0]) if topo else (0, 0)
@@ -341,23 +343,41 @@ def plan_movie(
         raise typer.BadParameter(
             f"{directory} needs a surface `topo` image and a series of surface `mag` images."
         )
-    info = Realisation.read(realisation)
 
-    logger.info("Preparing the scene")
-    rupture = scene.Rupture.from_srf(srf or Path(commands["rupturehdf5"][0]["file"]))
+    logger.info("Preparing the scene, in %s (%s)", region.name, crs)
+    rupture = scene.Rupture.from_srf(
+        srf or Path(commands["rupturehdf5"][0]["file"]), crs
+    )
+    towns = scene.load_towns(region, crs)
     name = naming.name_earthquake(
-        info.name, info.magnitude, rupture.hypocentre, scene.load_towns(), online=online
+        info.name,
+        info.magnitude,
+        rupture.hypocentre,
+        towns,
+        region,
+        crs,
+        info.event_time,
+        online=online,
     )
     logger.info("%s, %s", name.title, name.location)
     terrain = read_image(topo[0])
+    land = scene.load_coastline(_coastline(coastline, info), crs)
+    surroundings = (
+        land
+        if region.coastline is None
+        else scene.load_coastline(scene.region_coastline(region), crs)
+    )
     shake_scene = scene.build_scene(
         geometry,
         terrain.values,
         terrain.grid_size,
         info.domain,
-        scene.load_coastline(_coastline(coastline, info)),
-        scene.load_water(),
-        scene.load_roads(),
+        land,
+        surroundings,
+        scene.load_water(region, crs),
+        scene.load_roads(region, crs),
+        towns,
+        region,
         rupture,
         name.title,
         name.location,
@@ -437,7 +457,7 @@ def main(
     coastline: Annotated[
         Path | None,
         typer.Option(
-            help="Land polygons (nzcvm .wkb.gz or GMT .gmt). Defaults to the velocity model's, else LINZ's."
+            help="Land polygons (nzcvm .wkb.gz or GMT .gmt). Defaults to the velocity model's, else the region's."
         ),
     ] = None,
     measures: Annotated[
@@ -487,7 +507,7 @@ def main(
     srf : Path | None
         The SRF SW4 ran, if not its `rupturehdf5` file.
     coastline : Path | None
-        Land polygons; defaults to the velocity model's, else LINZ's.
+        Land polygons; defaults to the velocity model's, else the region's.
     measures : Path | None
         The workflow's broadband `intensity_measures.h5`, for the final map.
     workers : int | None

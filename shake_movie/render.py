@@ -45,7 +45,7 @@ from matplotlib.text import Text
 
 from shake_movie import palette
 from shake_movie.camera import VERTICAL_FOV, Frame, Shot
-from shake_movie.scene import INSET_BOUNDS, Scene, Town
+from shake_movie.scene import Scene, Town
 from shake_movie.sw4_images import ImageSequence
 
 FAR_LOD_DISTANCE = 180e3
@@ -90,8 +90,6 @@ BACKGROUND = "#3f4a50"
 """Colour beyond the map's edge."""
 CAPTION = "Computer simulation. Real shaking may differ."
 """Shown on every frame."""
-CREDITS = "Simulated with SW4  ·  Coastline: LINZ (CC BY)  ·  Places © OpenStreetMap contributors"
-"""Shown on the final map."""
 CMS_PER_MS = 100.0
 """SW4 velocities are m/s; intensities are computed from cm/s."""
 WEAK_NOTE = "Strongest shaking: too weak for most people to notice"
@@ -117,11 +115,11 @@ HUD_TEXT_WIDTH = 0.68
 """Most of the frame's width the title and place at the top left may take,
 clear of the caption at the top right."""
 INSET_HEIGHT = 220.0
-"""Height (pixels at 1080p) of the New Zealand inset map at the bottom right."""
+"""Height (pixels at 1080p) of the inset map at the bottom right."""
 INSET_MARGIN = 32.0
 """Gap (pixels at 1080p) between the inset map and the frame's edges."""
 INSET_LAND = "#b9b4a8"
-"""Fill of New Zealand on the inset map."""
+"""Fill of land on the inset map."""
 DOMAIN_COLOUR = "#e8412c"
 """Outline of the simulated domain on the inset map."""
 DEFAULT_BRANDING = Path(
@@ -273,7 +271,7 @@ def visible(
     camera : np.ndarray
         Camera position.
     points : np.ndarray
-        Ground points `(n, 2)` in NZTM.
+        Ground points `(n, 2)` in map coordinates.
     exaggeration : float
         Vertical exaggeration.
     samples : int
@@ -699,7 +697,7 @@ def draw_hud(
             path_effects=HALO,
         )
         _legend(overlay, scene, s, h, scale)
-    left, top, width, _ = inset_box(s, w, h)
+    left, top, width, _ = inset_box(scene.inset_bounds, s, w, h)
     _inset_map(overlay, scene, s, w, h)
     _north_arrow(overlay, -_heading(frame), s, left + width / 2, top - 58 * s)
     caption_y = 46 * s
@@ -720,7 +718,7 @@ def draw_hud(
         overlay.text(
             left - 24 * s,
             h - 40 * s,
-            CREDITS,
+            scene.credits,
             color="#d7d3cb",
             fontsize=11 * s,
             ha="right",
@@ -916,11 +914,15 @@ def _branding(ax: Axes, path: Path, s: float, w: float) -> float:
     return top + height
 
 
-def inset_box(s: float, w: float, h: float) -> tuple[float, float, float, float]:
+def inset_box(
+    bounds: tuple[float, float, float, float], s: float, w: float, h: float
+) -> tuple[float, float, float, float]:
     """Place the inset map in the frame's bottom right corner.
 
     Parameters
     ----------
+    bounds : tuple[float, float, float, float]
+        Map bounds `(min_e, min_n, max_e, max_n)` of the inset.
     s : float
         Frame width as a fraction of 1920 pixels.
     w : float
@@ -933,7 +935,7 @@ def inset_box(s: float, w: float, h: float) -> tuple[float, float, float, float]
     tuple[float, float, float, float]
         Pixel `(left, top, width, height)` of the inset, from the top left.
     """
-    min_e, min_n, max_e, max_n = INSET_BOUNDS
+    min_e, min_n, max_e, max_n = bounds
     height = INSET_HEIGHT * s
     width = height * (max_e - min_e) / (max_n - min_n)
     margin = INSET_MARGIN * s
@@ -941,12 +943,12 @@ def inset_box(s: float, w: float, h: float) -> tuple[float, float, float, float]
 
 
 def _inset_map(ax: Axes, scene: Scene, s: float, w: float, h: float) -> None:
-    """Draw New Zealand, north up, with the simulated domain and hypocentre."""
-    left, top, width, height = inset_box(s, w, h)
-    min_e, min_n, max_e, max_n = INSET_BOUNDS
+    """Draw the region, north up, with the simulated domain and hypocentre."""
+    left, top, width, height = inset_box(scene.inset_bounds, s, w, h)
+    min_e, min_n, max_e, max_n = scene.inset_bounds
 
     def _pixels(points: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        """Map NZTM points `(n, 2)` to inset pixels."""
+        """Take map points `(n, 2)` to inset pixels."""
         points = np.atleast_2d(points)
         return np.column_stack(
             [

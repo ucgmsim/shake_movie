@@ -10,6 +10,7 @@ import pytest
 from conftest import SPONGE, write_measures
 
 from shake_movie import intensity_measures
+from shake_movie.region import NZTM
 from shake_movie.sw4_images import GridGeometry
 
 
@@ -25,9 +26,9 @@ def test_stations_in_the_sponge_are_left_out(
 ) -> None:
     """Stations inside SW4's absorbing layer are not ground-motion predictions."""
     stations = intensity_measures.read_pgv(
-        write_measures(tmp_path / "im.h5", geometry, _log_linear)
+        write_measures(tmp_path / "im.h5", geometry, _log_linear), NZTM
     )
-    x, y = geometry.from_nztm(stations.easting, stations.northing)
+    x, y = geometry.from_map(stations.easting, stations.northing)
     assert stations.pgv.max() < 1e3
     assert x.min() >= SPONGE - 1.0 and y.max() <= 50e3 - SPONGE + 1.0
     # 21 x 26 stations, of which the inner 15 x 20 are outside the sponge.
@@ -40,11 +41,11 @@ def test_pgv_is_interpolated_in_its_logarithm(
     """Between stations PGV follows its logarithm linearly, and nothing is
     made up beyond them."""
     stations = intensity_measures.read_pgv(
-        write_measures(tmp_path / "im.h5", geometry, _log_linear)
+        write_measures(tmp_path / "im.h5", geometry, _log_linear), NZTM
     )
     x = np.array([[11.3e3, 20.0e3, 29.1e3], [3e3, 20e3, -40e3]])
     y = np.array([[17.7e3, 25.0e3, 40.2e3], [20e3, 47e3, 20e3]])
-    easting, northing = geometry.to_nztm(x, y)
+    easting, northing = geometry.to_map(x, y)
     pgv = intensity_measures.interpolate_pgv(stations, easting, northing)
     assert pgv.shape == x.shape
     np.testing.assert_allclose(pgv[0], _log_linear(x[0], y[0]), rtol=2e-3)
@@ -56,9 +57,9 @@ def test_coverage_ends_away_from_stations(
 ) -> None:
     """Inside the stations' hull, a point far from every station has no value."""
     stations = intensity_measures.read_pgv(
-        write_measures(tmp_path / "im.h5", geometry, _log_linear)
+        write_measures(tmp_path / "im.h5", geometry, _log_linear), NZTM
     )
-    easting, northing = geometry.to_nztm(np.array([21e3]), np.array([25e3]))
+    easting, northing = geometry.to_map(np.array([21e3]), np.array([25e3]))
     monkeypatch.setattr(intensity_measures, "COVERAGE_DISTANCE", 500.0)
     assert np.isnan(intensity_measures.interpolate_pgv(stations, easting, northing))
 
@@ -103,7 +104,8 @@ def test_only_stations_with_positive_pgv_outside_the_sponge_are_kept(
             tmp_path / "im.h5",
             pgv=[1.0, 2.0, 3.0, 0.0, -1.0, np.nan, np.inf, 4.0],
             sponge=[0.0, 1.0, np.nan, 0.0, 0.0, 0.0, 0.0, 0.5],
-        )
+        ),
+        NZTM,
     )
     np.testing.assert_array_equal(stations.pgv, [1.0, 3.0])
     # The kept stations are the 1st and 3rd, 2 x 0.0125 degrees of longitude
@@ -115,7 +117,7 @@ def test_only_stations_with_positive_pgv_outside_the_sponge_are_kept(
 def test_stations_are_all_kept_without_sponge_depths(tmp_path: Path) -> None:
     """A file without `supergrid_depth_gp` has no stations in the sponge."""
     stations = intensity_measures.read_pgv(
-        _write_stations(tmp_path / "im.h5", pgv=[1.0, 2.0, 3.0], sponge=None)
+        _write_stations(tmp_path / "im.h5", pgv=[1.0, 2.0, 3.0], sponge=None), NZTM
     )
     np.testing.assert_array_equal(stations.pgv, [1.0, 2.0, 3.0])
     assert stations.easting.shape == stations.northing.shape == (3,)
@@ -126,7 +128,8 @@ def test_single_precision_measures_are_read_as_double(tmp_path: Path) -> None:
     stations = intensity_measures.read_pgv(
         _write_stations(
             tmp_path / "im.h5", pgv=[1.5, 2.5], sponge=[0.0, 0.0], dtype=np.float32
-        )
+        ),
+        NZTM,
     )
     assert stations.pgv.dtype == np.float64
     assert stations.easting.dtype == stations.northing.dtype == np.float64
@@ -140,7 +143,7 @@ def test_no_station_left_is_an_error(tmp_path: Path) -> None:
         tmp_path / "im.h5", pgv=[1.0, 0.0, np.nan], sponge=[3.0, 0.0, 0.0]
     )
     with pytest.raises(ValueError, match=r"im\.h5 has no PGV outside SW4's"):
-        intensity_measures.read_pgv(path)
+        intensity_measures.read_pgv(path, NZTM)
 
 
 def test_coverage_includes_its_boundary(monkeypatch: pytest.MonkeyPatch) -> None:

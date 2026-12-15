@@ -20,7 +20,7 @@ import numpy.typing as npt
 from matplotlib import colormaps
 from matplotlib.colors import LinearSegmentedColormap
 
-LAND_STOPS = [
+LAND_STOPS = (
     (0.0, "#8fa77f"),
     (120.0, "#a2b386"),
     (400.0, "#bab98f"),
@@ -30,9 +30,8 @@ LAND_STOPS = [
     (2200.0, "#b3ada8"),
     (2600.0, "#dddad6"),
     (3700.0, "#fbfbfa"),
-]
+)
 """Land colour by elevation (m)."""
-
 SEA_NEAR = "#5f8197"
 """Sea colour at the coast."""
 SEA_FAR = "#3e5f75"
@@ -70,17 +69,22 @@ SHAKING_WORDS = [
 """GeoNet's public words for shaking, with the intensity each starts at."""
 
 
-def land_cmap() -> LinearSegmentedColormap:
-    """Build the land colour map over `LAND_STOPS`.
+def land_cmap(stops: tuple[tuple[float, str], ...]) -> LinearSegmentedColormap:
+    """Build the land colour map.
+
+    Parameters
+    ----------
+    stops : tuple[tuple[float, str], ...]
+        Land colour by elevation (m), such as `LAND_STOPS`.
 
     Returns
     -------
     LinearSegmentedColormap
         The colour map, normalised to the highest stop.
     """
-    top = LAND_STOPS[-1][0]
+    top = stops[-1][0]
     return LinearSegmentedColormap.from_list(
-        "land", [(elevation / top, colour) for elevation, colour in LAND_STOPS]
+        "land", [(elevation / top, colour) for elevation, colour in stops]
     )
 
 
