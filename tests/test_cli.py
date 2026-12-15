@@ -396,7 +396,8 @@ def _realisation(coastline: Path | None) -> Realisation:
 def test_coastline_downloads_linz_without_the_models(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str | None
 ) -> None:
-    """Without a velocity model coastline on disk, LINZ's is downloaded."""
+    """Without a velocity model coastline on disk, LINZ's is downloaded for a
+    domain in New Zealand."""
     linz = tmp_path / "linz.gpkg"
     monkeypatch.setattr(cli.scene, "download_coastline", lambda: linz)
     model = None if name is None else tmp_path / name
@@ -472,7 +473,7 @@ def test_town_words_name_the_shaking_at_each_town(geometry: GridGeometry) -> Non
 
     def _town(name: str, x: float, y: float) -> scene.Town:
         """A town at SW4 grid coordinates (m)."""
-        easting, northing = geometry.to_nztm(x, y)
+        easting, northing = geometry.to_map(x, y)
         return scene.Town(name, 1000, float(easting), float(northing))
 
     towns = [

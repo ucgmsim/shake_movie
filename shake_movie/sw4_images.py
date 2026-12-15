@@ -10,8 +10,10 @@ grid's geographic placement follows `GeographicProjection.C`: grid point
 
 where `(x0, y0)` is the grid origin projected with the PROJ string SW4
 assembles from the `grid` command. That string is rebuilt here exactly as SW4
-builds it, so the movie lands where SW4 put the simulation (including SW4
-passing `scale=` through as `+scale`, which PROJ ignores for `tmerc`).
+builds it, so the movie lands where SW4 put the simulation. SW4 passes `scale=`
+to PROJ as `+k_0`. Builds before ucgmsim/sw4's d79a9945 (October 2026) passed it
+as `+scale`, which PROJ ignores, so their grids are placed up to 0.04% of their
+length out.
 
 SW4 writes images in two layouts, read alike. The original holds every patch
 in one 1-D `patches` dataset. The compressed layout holds no `patches`, but
@@ -40,9 +42,6 @@ from pyproj import CRS, Transformer
 SW4_GEOGRAPHIC_CRS = "+proj=latlong +datum=NAD83"
 """The geographic CRS SW4 projects from (`sw4_geographic_crs`)."""
 
-NZTM = "EPSG:2193"
-"""The map projection the movie is drawn in."""
-
 IMAGE_NAME = parse.compile("{prefix}.cycle={cycle:d}.z={coordinate}.{mode}.sw4img.h5")
 """SW4's image file name (`Image::compute_file_suffix`). The cycle's zero
 padding depends on the number of time steps, so files are matched by pattern."""
@@ -52,16 +51,17 @@ MAXIMUM_IMAGES_PER_WORKER = 20
 over a sequence."""
 
 GRID_PROJECTION_PARAMETERS = {
-    "proj": ("+proj=", False),
-    "ellps": (" +ellps=", False),
-    "datum": (" +datum=", False),
-    "lon_p": (" +lon_0=", True),
-    "lat_p": (" +lat_0=", True),
-    "scale": (" +scale=", True),
+    "proj": ("+proj=", None),
+    "ellps": (" +ellps=", None),
+    "datum": (" +datum=", None),
+    "lon_p": (" +lon_0=", "g"),
+    "lat_p": (" +lat_0=", "g"),
+    "scale": (" +k_0=", ".15g"),
 }
 """How SW4's `grid` command parameters become its PROJ string, in SW4's order,
-with whether SW4 reads the value as a number. Numbers are written with `:g`,
-which matches the six significant digits C++ streams give `atof`'s result."""
+with the format of those it reads as numbers (None for text). `g` matches the six
+significant digits C++ streams give `atof`'s result, and SW4 writes the scale
+with 15 (`EW::processGrid`)."""
 
 
 FILTER_NAMES = {32013: "H5Z-ZFP"}
@@ -349,15 +349,20 @@ class GridGeometry:
     """Bearing of SW4's x axis, degrees clockwise from north."""
     projection: str
     """The PROJ string SW4 projects with."""
+    crs: str
+    """The map projection the movie is drawn in, the realisation's `domain.crs`.
+    Map coordinates, here and elsewhere, are its eastings and northings."""
 
     @classmethod
-    def from_grid_command(cls, grid: dict[str, str]) -> Self:
+    def from_grid_command(cls, grid: dict[str, str], crs: str) -> Self:
         """Build the geometry from the parameters of SW4's `grid` command.
 
         Parameters
         ----------
         grid : dict[str, str]
             The `grid` command's parameters.
+        crs : str
+            The map's projection.
 
         Returns
         -------
@@ -375,8 +380,8 @@ class GridGeometry:
                 " movie on a map."
             )
         projection = "".join(
-            prefix + (f"{float(grid[key]):g}" if numeric else grid[key])
-            for key, (prefix, numeric) in GRID_PROJECTION_PARAMETERS.items()
+            prefix + (grid[key] if spec is None else format(float(grid[key]), spec))
+            for key, (prefix, spec) in GRID_PROJECTION_PARAMETERS.items()
             if key in grid
         )
         return cls(
@@ -384,40 +389,43 @@ class GridGeometry:
             lat=float(grid["lat"]),
             azimuth=float(grid.get("az", 0.0)),
             projection=projection,
+            crs=crs,
         )
 
     @classmethod
-    def from_sw4_input(cls, path: Path) -> Self:
+    def from_sw4_input(cls, path: Path, crs: str) -> Self:
         """Build the geometry from an SW4 input file.
 
         Parameters
         ----------
         path : Path
             The SW4 input file.
+        crs : str
+            The map's projection.
 
         Returns
         -------
         GridGeometry
             The grid's geometry.
         """
-        return cls.from_grid_command(parse_sw4_input(path)["grid"][0])
+        return cls.from_grid_command(parse_sw4_input(path)["grid"][0], crs)
 
     @functools.cached_property
     def _transformers(self) -> tuple[Transformer, Transformer, tuple[float, float]]:
-        """Transformers between SW4's projection and NZTM, and the origin."""
+        """Transformers between SW4's projection and the map's, and the origin."""
         crs = CRS.from_proj4(self.projection)
         to_sw4 = Transformer.from_crs(
             CRS.from_proj4(SW4_GEOGRAPHIC_CRS), crs, always_xy=True
         )
         origin = to_sw4.transform(self.lon, self.lat)
-        sw4_to_nztm = Transformer.from_crs(crs, NZTM, always_xy=True)
-        nztm_to_sw4 = Transformer.from_crs(NZTM, crs, always_xy=True)
-        return sw4_to_nztm, nztm_to_sw4, origin
+        sw4_to_map = Transformer.from_crs(crs, self.crs, always_xy=True)
+        map_to_sw4 = Transformer.from_crs(self.crs, crs, always_xy=True)
+        return sw4_to_map, map_to_sw4, origin
 
-    def to_nztm(
+    def to_map(
         self, x: npt.ArrayLike, y: npt.ArrayLike
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        """Map SW4 grid coordinates to NZTM.
+        """Turn SW4 grid coordinates into map coordinates.
 
         Parameters
         ----------
@@ -429,30 +437,30 @@ class GridGeometry:
         Returns
         -------
         easting : np.ndarray
-            NZTM easting (m).
+            Map easting (m).
         northing : np.ndarray
-            NZTM northing (m).
+            Map northing (m).
         """
-        sw4_to_nztm, _, (x0, y0) = self._transformers
+        sw4_to_map, _, (x0, y0) = self._transformers
         x = np.asarray(x, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64)
         az = np.radians(self.azimuth)
         xmap = x * np.sin(az) + y * np.cos(az) + x0
         ymap = x * np.cos(az) - y * np.sin(az) + y0
-        easting, northing = sw4_to_nztm.transform(xmap, ymap)
+        easting, northing = sw4_to_map.transform(xmap, ymap)
         return np.asarray(easting), np.asarray(northing)
 
-    def from_nztm(
+    def from_map(
         self, easting: npt.ArrayLike, northing: npt.ArrayLike
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        """Map NZTM coordinates to SW4 grid coordinates.
+        """Turn map coordinates into SW4 grid coordinates.
 
         Parameters
         ----------
         easting : array-like
-            NZTM easting (m).
+            Map easting (m).
         northing : array-like
-            NZTM northing (m).
+            Map northing (m).
 
         Returns
         -------
@@ -461,8 +469,8 @@ class GridGeometry:
         y : np.ndarray
             SW4 y coordinates (m).
         """
-        _, nztm_to_sw4, (x0, y0) = self._transformers
-        xmap, ymap = nztm_to_sw4.transform(
+        _, map_to_sw4, (x0, y0) = self._transformers
+        xmap, ymap = map_to_sw4.transform(
             np.asarray(easting, dtype=np.float64),
             np.asarray(northing, dtype=np.float64),
         )

@@ -210,6 +210,8 @@ def write_realisation(
     magnitudes: dict[str, float],
     domain: list[tuple[float, float]],
     coastline: Path | None = None,
+    metadata: Mapping[str, object] | None = None,
+    crs: str | None = None,
 ) -> Path:
     """Write the parts of a workflow realisation the movie reads.
 
@@ -225,6 +227,11 @@ def write_realisation(
         Domain corners as (latitude, longitude).
     coastline : Path | None
         nzcvm coastline file named in the velocity model's layers.
+    metadata : Mapping[str, object] | None
+        More of the `metadata` section, such as `event_time`.
+    crs : str | None
+        The domain's CRS; None leaves it out, as realisations did when they
+        were all in New Zealand.
 
     Returns
     -------
@@ -239,12 +246,13 @@ def write_realisation(
     path.write_text(
         json.dumps(
             {
-                "metadata": {"name": name, "version": "1"},
+                "metadata": {"name": name, "version": "1", **(metadata or {})},
                 "magnitudes": {"magnitudes": magnitudes},
                 "domain": {
                     "domain": [
                         {"latitude": lat, "longitude": lon} for lat, lon in domain
-                    ]
+                    ],
+                    **({} if crs is None else {"crs": crs}),
                 },
                 "nzcvm": {"layers": layers},
             }

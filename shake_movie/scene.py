@@ -1,12 +1,13 @@
 """Everything drawn in a shake movie, prepared once before rendering.
 
 The terrain is SW4's own `topo` image, on SW4's (rotated) grid. Land and sea
-come from a coastline (the nzcvm one the velocity model was built with, or
-LINZ's), not from elevation: NZCVM stores the sea as 0 m, the same height as much of the
-Canterbury Plains. Lakes and rivers come from LINZ's lake and river polygons
-(the lakes also cover lagoons such as Te Waihora that the coastline counts as
-land), and roads from LINZ's state highways. Beyond the SW4 grid the map
-continues as flat context, so the coastline still frames the simulation.
+come from a coastline (the nzcvm one the velocity model was built with, or the
+region's), not from elevation: NZCVM stores the sea as 0 m, the same height as
+much of the Canterbury Plains. Lakes, rivers, roads and towns come from the map
+data of the region the simulation is in (`region.py`); the lakes also cover
+lagoons such as Te Waihora that the coastline counts as land. Beyond the SW4
+grid the map continues as flat context, so the coastline still frames the
+simulation.
 """
 
 import csv
@@ -33,30 +34,12 @@ from pyproj import Transformer
 from scipy import ndimage
 
 from shake_movie import palette
-from shake_movie.sw4_images import NZTM, GridGeometry
+from shake_movie.region import Region, same_crs
+from shake_movie.sw4_images import GridGeometry
 
 LINZ_COASTLINE_URL = "https://www.dropbox.com/scl/fi/zkohh794y0s2189t7b1hi/NZ.gmt?rlkey=02011f4morc4toutt9nzojrw1&st=vpz2ri8x&dl=1"
 """LINZ's NZ Coastlines and Islands Polygons (Topo 1:150k), CC BY 3.0 NZ, as
 GMT rings. The same copy `ucgmsim/workflow` reads its coastline from."""
-
-LAKES = "nz_lakes.wkb.gz"
-"""The vendored lakes: LINZ's NZ Lake Polygons (Topo 1:50k), CC BY 4.0, with
-lakes under 0.25 km^2 dropped and outlines simplified to 20 m, as gzipped WKB
-in NZTM. Rebuilt from the LDS shapefile with
-`ogr2ogr -dialect SQLite -sql 'SELECT ST_SimplifyPreserveTopology(geometry, 20)
-FROM "nz-lake-polygons-topo-150k" WHERE ST_Area(geometry) >= 250000'`."""
-RIVERS = "nz_rivers.wkb.gz"
-"""The vendored rivers: LINZ's NZ River Polygons (Topo 1:50k), CC BY 4.0, the
-wide rivers mapped as areas, such as Canterbury's braided riverbeds. Reprojected
-to NZTM and simplified to 20 m with `ogr2ogr`, then unioned, pieces under
-0.1 km^2 dropped and simplified to 30 m, as gzipped WKB in NZTM."""
-HIGHWAYS = "nz_highways.wkb.gz"
-"""The vendored roads: the state highways (`hway_num` set) of LINZ's NZ Road
-Centrelines (Topo 1:50k), CC BY 4.0, reprojected to NZTM, simplified to 20 m
-and merged into lines, as gzipped WKB in NZTM."""
-
-PLACES = "nz_places.csv"
-"""The vendored town list (OpenStreetMap, see the file's header)."""
 
 TEXTURE_MAX_PIXELS = 4096
 """Longest side of the terrain texture; GPUs and llvmpipe accept 8192+."""
@@ -65,15 +48,15 @@ WAVE_MAX_PIXELS = 1024
 MESH_SPACING = 640.0
 """Target spacing (m) of the close-up terrain mesh; the far mesh is twice
 this. Rendering cost on CPU is dominated by mesh size."""
-CONTEXT_PAD = 200e3
-"""Flat map shown around the SW4 grid (m)."""
+TOWN_PAD = 200e3
+"""How far outside the SW4 grid towns may be labelled (m)."""
 CONTEXT_RESOLUTION = 500.0
 """Resolution of the flat context map (m)."""
 PixelMap = Callable[
     [npt.NDArray[np.float64], npt.NDArray[np.float64]],
     tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]],
 ]
-"""Maps NZTM `(easting, northing)` arrays to raster `(column, row)` pixels,
+"""Maps projected `(easting, northing)` arrays to raster `(column, row)` pixels,
 with pixel centres at integer coordinates."""
 
 HILLSHADE_EXAGGERATION = 2.0
@@ -86,9 +69,6 @@ OUTSIDE_DIM = 0.45
 """How far ground outside the simulated domain is greyed and darkened."""
 POINT_SOURCE_LENGTH = 3e3
 """Ruptures shorter than this (m) are drawn as an epicentre only."""
-INSET_BOUNDS = (1_050_000.0, 4_730_000.0, 2_110_000.0, 6_210_000.0)
-"""NZTM bounds `(min_e, min_n, max_e, max_n)` of the inset map: the North,
-South and Stewart Islands, leaving out the Chathams and sub-Antarctic islands."""
 INSET_TOLERANCE = 2_000.0
 """How far (m) the inset's simplified coastline may stray from the real one."""
 INSET_MIN_AREA = 30e6
@@ -114,36 +94,43 @@ class Town:
     population: int
     """Population, used to rank labels."""
     easting: float
-    """NZTM easting (m)."""
+    """Map easting (m)."""
     northing: float
-    """NZTM northing (m)."""
+    """Map northing (m)."""
 
 
-def load_towns() -> list[Town]:
-    """Load the vendored New Zealand town list.
+def load_towns(region: Region, crs: str) -> list[Town]:
+    """Load a region's vendored town list.
+
+    Parameters
+    ----------
+    region : Region
+        The region.
+    crs : str
+        The map's projection.
 
     Returns
     -------
     list[Town]
         Towns, largest first.
     """
-    to_nztm = Transformer.from_crs("EPSG:4326", NZTM, always_xy=True)
-    text = resources.files("shake_movie").joinpath(PLACES).read_text()
+    to_map = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    text = resources.files("shake_movie").joinpath(region.places).read_text()
     rows = csv.DictReader(
         line for line in text.splitlines() if not line.startswith("#")
     )
     towns = []
     for row in rows:
-        easting, northing = to_nztm.transform(
+        easting, northing = to_map.transform(
             float(row["longitude"]), float(row["latitude"])
         )
         towns.append(Town(row["name"], int(row["population"]), easting, northing))
     return sorted(towns, key=lambda town: -town.population)
 
 
-def _read_gmt_rings(path: Path) -> shapely.Geometry:
-    """Read a GMT multi-segment file of lon/lat rings as NZTM land polygons."""
-    to_nztm = Transformer.from_crs("EPSG:4326", NZTM, always_xy=True)
+def _read_gmt_rings(path: Path, crs: str) -> shapely.Geometry:
+    """Read a GMT multi-segment file of lon/lat rings as land polygons."""
+    to_map = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
     polygons, ring = [], []
     for line in [*path.read_text().splitlines(), ">"]:
         if line.startswith("#"):
@@ -152,7 +139,7 @@ def _read_gmt_rings(path: Path) -> shapely.Geometry:
             if len(ring) >= 4:
                 lon, lat = np.asarray(ring).T
                 polygons.append(
-                    shapely.Polygon(np.column_stack(to_nztm.transform(lon, lat)))
+                    shapely.Polygon(np.column_stack(to_map.transform(lon, lat)))
                 )
             ring = []
         elif line.strip():
@@ -160,42 +147,57 @@ def _read_gmt_rings(path: Path) -> shapely.Geometry:
     return shapely.MultiPolygon(polygons)
 
 
-def load_coastline(path: Path) -> shapely.Geometry:
+def load_coastline(path: Path, crs: str) -> shapely.Geometry:
     """Load land polygons for the map.
 
     Parameters
     ----------
     path : Path
-        Either an nzcvm coastline (`*.wkb.gz`, gzipped WKB polygons in NZTM)
-        or a GMT multi-segment file of lon/lat rings, such as LINZ's.
+        Either an nzcvm coastline (`*.wkb.gz`, gzipped WKB polygons in the CRS
+        their SRID names, or the map's without one) or a GMT multi-segment file
+        of lon/lat rings, such as LINZ's.
+    crs : str
+        The map's projection.
 
     Returns
     -------
     shapely.Geometry
-        Land polygons in NZTM.
+        Land polygons in map coordinates.
     """
     if path.suffix == ".gmt":
-        return _read_gmt_rings(path)
+        return _read_gmt_rings(path, crs)
     with gzip.open(path) as handle:
-        return shapely.from_wkb(handle.read())
+        land = shapely.from_wkb(handle.read())
+    srid = shapely.get_srid(land)
+    return _reproject(land, f"EPSG:{srid}", crs) if srid else land
 
 
-def inset_outline(coastline: shapely.Geometry) -> list[npt.NDArray[np.float64]]:
-    """Simplify the coastline to the islands drawn on the inset map.
+def _reproject(geometry: shapely.Geometry, source: str, crs: str) -> shapely.Geometry:
+    """Reproject a geometry, leaving it untouched if it is in `crs` already."""
+    if same_crs(source, crs):
+        return geometry
+    to_map = Transformer.from_crs(source, crs, always_xy=True)
+    return shapely.transform(geometry, to_map.transform, interleaved=False)
+
+
+def inset_outline(
+    coastline: shapely.Geometry, bounds: tuple[float, float, float, float]
+) -> list[npt.NDArray[np.float64]]:
+    """Simplify the coastline to the land drawn on the inset map.
 
     Parameters
     ----------
     coastline : shapely.Geometry
-        Land polygons in NZTM.
+        Land polygons in map coordinates.
+    bounds : tuple[float, float, float, float]
+        Map bounds `(min_e, min_n, max_e, max_n)` of the inset map.
 
     Returns
     -------
     list[np.ndarray]
-        Each island's outline, `(n, 2)` NZTM points, within `INSET_BOUNDS`.
+        Each island's outline, `(n, 2)` map points, within `bounds`.
     """
-    land = shapely.simplify(
-        shapely.clip_by_rect(coastline, *INSET_BOUNDS), INSET_TOLERANCE
-    )
+    land = shapely.simplify(shapely.clip_by_rect(coastline, *bounds), INSET_TOLERANCE)
     return [
         np.asarray(polygon.exterior.coords)
         for polygon in shapely.get_parts(land)
@@ -203,43 +205,66 @@ def inset_outline(coastline: shapely.Geometry) -> list[npt.NDArray[np.float64]]:
     ]
 
 
-def _load_vendored(name: str) -> shapely.Geometry:
-    """Load a vendored gzipped WKB geometry from the package."""
+def _load_vendored(name: str, region: Region, crs: str) -> shapely.Geometry:
+    """Load one of a region's vendored gzipped WKB geometries from the package."""
     data = resources.files("shake_movie").joinpath(name).read_bytes()
-    return shapely.from_wkb(gzip.decompress(data))
+    return _reproject(shapely.from_wkb(gzip.decompress(data)), region.crs, crs)
 
 
-def load_lakes() -> shapely.Geometry:
-    """Load the vendored New Zealand lakes.
+def load_water(region: Region, crs: str) -> shapely.Geometry:
+    """Load a region's vendored lakes and rivers together.
 
-    Returns
-    -------
-    shapely.Geometry
-        Lake polygons in NZTM.
-    """
-    return _load_vendored(LAKES)
-
-
-def load_water() -> shapely.Geometry:
-    """Load the vendored New Zealand lakes and rivers together.
+    Parameters
+    ----------
+    region : Region
+        The region.
+    crs : str
+        The map's projection.
 
     Returns
     -------
     shapely.Geometry
-        Lake and river polygons in NZTM.
+        Lake and river polygons in map coordinates.
     """
-    return shapely.union(_load_vendored(LAKES), _load_vendored(RIVERS))
+    return shapely.union_all(
+        [_load_vendored(name, region, crs) for name in region.water]
+    )
 
 
-def load_roads() -> shapely.Geometry:
-    """Load the vendored New Zealand state highways.
+def load_roads(region: Region, crs: str) -> shapely.Geometry:
+    """Load a region's vendored main roads.
+
+    Parameters
+    ----------
+    region : Region
+        The region.
+    crs : str
+        The map's projection.
 
     Returns
     -------
     shapely.Geometry
-        Road centrelines in NZTM.
+        Road centrelines in map coordinates.
     """
-    return _load_vendored(HIGHWAYS)
+    return _load_vendored(region.roads, region, crs)
+
+
+def region_coastline(region: Region) -> Path:
+    """Find a region's own coastline.
+
+    Parameters
+    ----------
+    region : Region
+        The region.
+
+    Returns
+    -------
+    Path
+        The vendored coastline, or LINZ's, downloaded, for New Zealand.
+    """
+    if region.coastline is None:
+        return download_coastline()
+    return Path(str(resources.files("shake_movie").joinpath(region.coastline)))
 
 
 def cache_directory() -> Path:
@@ -335,11 +360,11 @@ def line_coverage(
     Parameters
     ----------
     lines : shapely.Geometry
-        Lines in NZTM.
+        Lines in map coordinates.
     bounds : tuple[float, float, float, float]
-        NZTM bounds `(min_e, min_n, max_e, max_n)` covering the grid.
+        Map bounds `(min_e, min_n, max_e, max_n)` covering the grid.
     to_pixels : PixelMap
-        Maps NZTM `(easting, northing)` arrays to `(column, row)` pixels.
+        Maps projected `(easting, northing)` arrays to `(column, row)` pixels.
     shape : tuple[int, int]
         Grid shape `(rows, columns)`.
     width : float
@@ -379,11 +404,11 @@ def coverage(
     Parameters
     ----------
     polygons : shapely.Geometry
-        Polygons in NZTM.
+        Polygons in map coordinates.
     bounds : tuple[float, float, float, float]
-        NZTM bounds `(min_e, min_n, max_e, max_n)` covering the grid.
+        Map bounds `(min_e, min_n, max_e, max_n)` covering the grid.
     to_pixels : PixelMap
-        Maps NZTM `(easting, northing)` arrays to `(column, row)` pixels.
+        Maps projected `(easting, northing)` arrays to `(column, row)` pixels.
     shape : tuple[int, int]
         Grid shape `(rows, columns)`.
 
@@ -465,6 +490,7 @@ def tint(
     water: npt.NDArray[np.float32],
     shade: npt.NDArray[np.float32] | None,
     spacing: float,
+    stops: tuple[tuple[float, str], ...],
 ) -> npt.NDArray[np.float32]:
     """Colour terrain: hypsometric tint on land, sea darkening offshore.
 
@@ -480,16 +506,18 @@ def tint(
         Hillshade, or None for flat ground.
     spacing : float
         Cell size (m), for the offshore distance.
+    stops : tuple[tuple[float, str], ...]
+        Land colour by elevation (m).
 
     Returns
     -------
     np.ndarray
         RGB in [0, 1], shape `elevation.shape + (3,)`.
     """
-    top = palette.LAND_STOPS[-1][0]
-    rgb_land = palette.land_cmap()(np.clip(elevation, 0, top) / top)[..., :3].astype(
-        np.float32
-    )
+    top = stops[-1][0]
+    rgb_land = palette.land_cmap(stops)(np.clip(elevation, 0, top) / top)[
+        ..., :3
+    ].astype(np.float32)
     if shade is not None:
         flat = np.sin(np.radians(LIGHT_ALTITUDE))
         rgb_land = np.clip(
@@ -556,7 +584,7 @@ class Slip:
     """How far the fault has slipped over time, from the SRF's slip-rate pulses."""
 
     corners: list[npt.NDArray[np.float64]]
-    """Per SRF plane: NZTM corners of the cells drawn, `(rows + 1, columns + 1,
+    """Per SRF plane: map corners of the cells drawn, `(rows + 1, columns + 1,
     2)`, the first row shallowest. A cell is one SRF point, or a block of them
     for SRFs with more than `MAX_SLIP_CELLS` points."""
     cell: npt.NDArray[np.int64]
@@ -612,6 +640,7 @@ class Slip:
         points: npt.NDArray[np.void],
         rates: npt.NDArray[np.float32],
         shapes: list[tuple[int, int]],
+        crs: str,
     ) -> "Slip | None":
         """Build the slip history from an SRF's points and slip rates.
 
@@ -624,6 +653,8 @@ class Slip:
             samples `DT` apart from its `TINIT`.
         shapes : list[tuple[int, int]]
             Each plane's `(NDIP, NSTK)`.
+        crs : str
+            The map's projection.
 
         Returns
         -------
@@ -632,13 +663,13 @@ class Slip:
         """
         if any(min(shape) < 2 for shape in shapes):
             return None
-        to_nztm = Transformer.from_crs("EPSG:4326", NZTM, always_xy=True)
+        to_map = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
         block = max(1, int(np.ceil(np.sqrt(len(points) / MAX_SLIP_CELLS))))
         corners, cell, offset, cells = [], [], 0, 0
         for ndip, nstk in shapes:
             plane = points[offset : offset + ndip * nstk]
             offset += ndip * nstk
-            easting, northing = to_nztm.transform(plane["LON"], plane["LAT"])
+            easting, northing = to_map.transform(plane["LON"], plane["LAT"])
             centres = np.stack([easting, northing], axis=-1).reshape(ndip, nstk, 2)
             fine = _cell_corners(centres)
             rows = np.minimum(np.arange(-(-ndip // block) + 1) * block, ndip)
@@ -691,14 +722,14 @@ class Rupture:
     """The fault as it ruptures, from the SRF SW4 ran."""
 
     segments: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]
-    """Per SRF plane: the NZTM `(n, 2)` top-edge polyline and when each point
+    """Per SRF plane: the map `(n, 2)` top-edge polyline and when each point
     along it starts to rupture (s)."""
     hypocentre: npt.NDArray[np.float64]
-    """NZTM position of the first point to rupture (the epicentre)."""
+    """Map position of the first point to rupture (the epicentre)."""
     end_time: float
     """When the last point starts to rupture (s)."""
     planes: list[npt.NDArray[np.float64]] = dataclasses.field(default_factory=list)
-    """Per SRF plane: the NZTM `(n, 2)` outline of its surface projection, the
+    """Per SRF plane: the map `(n, 2)` outline of its surface projection, the
     top edge then the bottom edge back."""
     slip: Slip | None = None
     """How far the fault has slipped over time, if the SRF has slip rates."""
@@ -723,7 +754,7 @@ class Rupture:
         Returns
         -------
         list[np.ndarray]
-            Closed NZTM rings `(n, 2)`, exteriors and holes alike, with points
+            Closed map rings `(n, 2)`, exteriors and holes alike, with points
             every `FOOTPRINT_SPACING`.
         """
         union = shapely.union_all(
@@ -760,13 +791,15 @@ class Rupture:
         return parts
 
     @classmethod
-    def from_srf(cls, path: Path) -> "Rupture":
+    def from_srf(cls, path: Path, crs: str) -> "Rupture":
         """Read the rupture from an SW4 `rupturehdf5` SRF file.
 
         Parameters
         ----------
         path : Path
             The SRF HDF5 file.
+        crs : str
+            The map's projection.
 
         Returns
         -------
@@ -777,7 +810,7 @@ class Rupture:
             planes = np.atleast_1d(handle.attrs["PLANE"])
             points = handle["POINTS"][:]
             rates = handle["SR1"][:] if "SR1" in handle else None
-        to_nztm = Transformer.from_crs("EPSG:4326", NZTM, always_xy=True)
+        to_map = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
         segments, outlines = [], []
         offset = 0
         for plane in planes:
@@ -787,13 +820,13 @@ class Rupture:
             # SRF lists each plane's points with along-strike varying fastest,
             # so the first row is the shallowest.
             tinit = block["TINIT"].reshape(ndip, nstk).min(axis=0)
-            easting, northing = to_nztm.transform(
+            easting, northing = to_map.transform(
                 block["LON"][:nstk], block["LAT"][:nstk]
             )
             segments.append(
                 (np.column_stack([easting, northing]), tinit.astype(np.float64))
             )
-            bottom_e, bottom_n = to_nztm.transform(
+            bottom_e, bottom_n = to_map.transform(
                 block["LON"][-nstk:][::-1], block["LAT"][-nstk:][::-1]
             )
             outlines.append(
@@ -806,12 +839,12 @@ class Rupture:
             )
         first = int(np.argmin(points["TINIT"]))
         hypocentre = np.array(
-            to_nztm.transform(points["LON"][first], points["LAT"][first])
+            to_map.transform(points["LON"][first], points["LAT"][first])
         )
         slip = None
         if rates is not None:
             shapes = [(int(plane["NDIP"]), int(plane["NSTK"])) for plane in planes]
-            slip = Slip.from_points(points, rates, shapes)
+            slip = Slip.from_points(points, rates, shapes, crs)
         return cls(segments, hypocentre, float(points["TINIT"].max()), outlines, slip)
 
 
@@ -820,10 +853,10 @@ class Scene:
     """Static geometry and textures, prepared once and shared with workers."""
 
     mesh_easting: npt.NDArray[np.float64]
-    """NZTM easting of close-up mesh nodes, `(i, j)` along SW4's axes, over the
+    """Map easting of close-up mesh nodes, `(i, j)` along SW4's axes, over the
     simulated domain only."""
     mesh_northing: npt.NDArray[np.float64]
-    """NZTM northing of close-up mesh nodes."""
+    """Map northing of close-up mesh nodes."""
     mesh_elevation: npt.NDArray[np.float32]
     """Ground elevation (m) at close-up mesh nodes (0 on the sea)."""
     mesh_texture_uv: npt.NDArray[np.float64]
@@ -833,7 +866,7 @@ class Scene:
     terrain_texture: npt.NDArray[np.uint8]
     """Terrain colours on the SW4 grid, `(rows, columns, 3)`."""
     context_bounds: tuple[float, float, float, float]
-    """NZTM bounds of the flat context map."""
+    """Map bounds of the flat context map."""
     context_texture: npt.NDArray[np.uint8]
     """Flat context map, north up, `(rows, columns, 3)`."""
     wave_stride: int
@@ -842,22 +875,26 @@ class Scene:
     """Opacity multiplier for the shaking texture: faint at sea, none outside
     the domain."""
     wave_easting: npt.NDArray[np.float64]
-    """NZTM easting of shaking texture pixels."""
+    """Map easting of shaking texture pixels."""
     wave_northing: npt.NDArray[np.float64]
-    """NZTM northing of shaking texture pixels."""
+    """Map northing of shaking texture pixels."""
     wave_inside: npt.NDArray[np.bool_]
     """Whether each shaking texture pixel is inside the simulated domain."""
     height_bounds: tuple[float, float, float, float]
-    """NZTM bounds of `height`."""
+    """Map bounds of `height`."""
     height: npt.NDArray[np.float32]
-    """Ground elevation (m) on a regular north-up NZTM grid, for draping
+    """Ground elevation (m) on a regular north-up map grid, for draping
     labels and lines and testing what the terrain hides."""
     domain: npt.NDArray[np.float64]
-    """NZTM corners of the simulated domain (inside SW4's sponge), `(4, 2)`."""
+    """Map corners of the simulated domain (inside SW4's sponge), `(4, 2)`."""
     inset_land: list[npt.NDArray[np.float64]]
-    """Simplified outlines of New Zealand's main islands, for the inset map."""
+    """Simplified outlines of the region's land, for the inset map."""
+    inset_bounds: tuple[float, float, float, float]
+    """Map bounds of the inset map."""
+    credits: str
+    """The data credits shown on the final map."""
     towns: list[Town]
-    """Towns inside the context map."""
+    """Towns on the SW4 grid or not far outside it."""
     rupture: Rupture
     """The rupture."""
     title: str
@@ -875,9 +912,9 @@ class Scene:
         Parameters
         ----------
         easting : array-like
-            NZTM easting (m).
+            Map easting (m).
         northing : array-like
-            NZTM northing (m).
+            Map northing (m).
 
         Returns
         -------
@@ -904,8 +941,11 @@ def build_scene(
     spacing: float,
     domain: npt.NDArray[np.float64],
     coastline: shapely.Geometry,
+    surroundings: shapely.Geometry,
     water: shapely.Geometry,
     roads: shapely.Geometry,
+    towns: list[Town],
+    region: Region,
     rupture: Rupture,
     title: str,
     location: str,
@@ -922,13 +962,20 @@ def build_scene(
     spacing : float
         SW4 image spacing (m).
     domain : np.ndarray
-        NZTM corners of the simulated domain, `(4, 2)`.
+        Map corners of the simulated domain, `(4, 2)`.
     coastline : shapely.Geometry
-        Land polygons in NZTM.
+        Land polygons in map coordinates, for SW4's grid.
+    surroundings : shapely.Geometry
+        Land polygons in map coordinates, for the flat map around the grid and
+        the inset. The same as `coastline` unless that is cut off not far out.
     water : shapely.Geometry
-        Lake and river polygons in NZTM.
+        Lake and river polygons in map coordinates.
     roads : shapely.Geometry
-        Road centrelines in NZTM.
+        Road centrelines in map coordinates.
+    towns : list[Town]
+        The region's towns, largest first.
+    region : Region
+        The part of the world the simulation is in.
     rupture : Rupture
         The rupture.
     title : str
@@ -942,26 +989,31 @@ def build_scene(
     -------
     Scene
         The prepared scene.
+
+    Raises
+    ------
+    ValueError
+        If the domain isn't in SW4's grid, or there is no land anywhere near it.
     """
     ni, nj = topo.shape
     topo = np.nan_to_num(topo, nan=0.0)
 
     def _grid_pixels(stride: int) -> PixelMap:
-        """Map NZTM to pixels of the SW4 grid sampled every `stride` points."""
+        """Take map coordinates to pixels of the SW4 grid sampled every `stride` points."""
 
         # Raster rows run along SW4's x axis and columns along its y axis.
         def _to_pixels(
             easting: npt.NDArray[np.float64], northing: npt.NDArray[np.float64]
         ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-            """Map NZTM to (column, row) pixels of the strided grid."""
-            x, y = geometry.from_nztm(easting, northing)
+            """Take map coordinates to (column, row) pixels of the strided grid."""
+            x, y = geometry.from_map(easting, northing)
             return y / (spacing * stride), x / (spacing * stride)
 
         return _to_pixels
 
     corners_i = np.array([0, ni - 1, ni - 1, 0]) * spacing
     corners_j = np.array([0, 0, nj - 1, nj - 1]) * spacing
-    corner_e, corner_n = geometry.to_nztm(corners_i, corners_j)
+    corner_e, corner_n = geometry.to_map(corners_i, corners_j)
     grid_bounds = (
         float(corner_e.min()) - 2e3,
         float(corner_n.min()) - 2e3,
@@ -970,18 +1022,28 @@ def build_scene(
     )
 
     # Inside the domain: a rectangle in SW4's own coordinates.
-    domain_x, domain_y = geometry.from_nztm(domain[:, 0], domain[:, 1])
+    domain_x, domain_y = geometry.from_map(domain[:, 0], domain[:, 1])
+    if not (
+        0 < domain_x.mean() < (ni - 1) * spacing
+        and 0 < domain_y.mean() < (nj - 1) * spacing
+    ):
+        raise ValueError(
+            "The realisation's domain is not where SW4's grid is: they are from"
+            " different runs."
+        )
 
     def _inside_domain(
         i: npt.NDArray[np.float64], j: npt.NDArray[np.float64]
     ) -> npt.NDArray[np.bool_]:
         """Whether SW4 image points `(i, j)` lie inside the simulated domain."""
         x, y = i * spacing, j * spacing
+        # An edge on a grid point is inside, whichever way projecting it rounds.
+        edge = 1e-3
         return (
-            (x >= domain_x.min())
-            & (x <= domain_x.max())
-            & (y >= domain_y.min())
-            & (y <= domain_y.max())
+            (x >= domain_x.min() - edge)
+            & (x <= domain_x.max() + edge)
+            & (y >= domain_y.min() - edge)
+            & (y <= domain_y.max() + edge)
         )
 
     # Terrain texture on SW4's grid.
@@ -991,7 +1053,7 @@ def build_scene(
     lake = coverage(water, grid_bounds, _grid_pixels(t), elevation.shape)
     ground = np.where(land > 0.5, np.maximum(elevation, 0.0), 0.0).astype(np.float32)
     shade = hillshade(elevation, spacing * t, geometry.azimuth)
-    rgb = tint(elevation, land, lake, shade, spacing * t)
+    rgb = tint(elevation, land, lake, shade, spacing * t, region.land_stops)
     road = land * line_coverage(
         roads,
         grid_bounds,
@@ -1017,7 +1079,7 @@ def build_scene(
     mi = mi[_inside_domain(mi, np.full_like(mi, nj // 2))]
     mj = mj[_inside_domain(np.full_like(mj, ni // 2), mj)]
     mesh_i, mesh_j = np.meshgrid(mi, mj, indexing="ij")
-    mesh_easting, mesh_northing = geometry.to_nztm(mesh_i * spacing, mesh_j * spacing)
+    mesh_easting, mesh_northing = geometry.to_map(mesh_i * spacing, mesh_j * spacing)
     mesh_elevation = ndimage.map_coordinates(
         ndimage.uniform_filter(ground, max(1, m // t)),
         [mesh_i / t, mesh_j / t],
@@ -1036,15 +1098,15 @@ def build_scene(
     wave_opacity = (
         np.where(wave_land > 0.5, 1.0, palette.SEA_SHAKING_OPACITY) * wave_inside
     ).astype(np.float32)
-    wave_easting, wave_northing = geometry.to_nztm(wi * spacing, wj * spacing)
+    wave_easting, wave_northing = geometry.to_map(wi * spacing, wj * spacing)
 
     # Flat context map, north up.
     min_e, min_n, max_e, max_n = grid_bounds
     context_bounds = (
-        min_e - CONTEXT_PAD,
-        min_n - CONTEXT_PAD,
-        max_e + CONTEXT_PAD,
-        max_n + CONTEXT_PAD,
+        min_e - region.context_pad,
+        min_n - region.context_pad,
+        max_e + region.context_pad,
+        max_n + region.context_pad,
     )
     columns = int((context_bounds[2] - context_bounds[0]) / CONTEXT_RESOLUTION)
     rows = int((context_bounds[3] - context_bounds[1]) / CONTEXT_RESOLUTION)
@@ -1052,13 +1114,22 @@ def build_scene(
     def _context_pixels(
         easting: npt.NDArray[np.float64], northing: npt.NDArray[np.float64]
     ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        """Map NZTM to (column, row) pixels of the context map."""
+        """Take map coordinates to (column, row) pixels of the context map."""
         return (
             (easting - context_bounds[0]) / CONTEXT_RESOLUTION - 0.5,
             (context_bounds[3] - northing) / CONTEXT_RESOLUTION - 0.5,
         )
 
-    context_land = coverage(coastline, context_bounds, _context_pixels, (rows, columns))
+    context_land = coverage(
+        surroundings, context_bounds, _context_pixels, (rows, columns)
+    )
+    # A coastline for elsewhere, or in another CRS, would draw as open sea.
+    for polygons in (coastline, surroundings):
+        if not shapely.intersects(polygons, shapely.box(*context_bounds)):
+            raise ValueError(
+                f"The coastline has no land within {region.context_pad / 1e3:.0f} km of SW4's"
+                f" grid: it is for another place, or not in {geometry.crs}."
+            )
     context_lake = coverage(water, context_bounds, _context_pixels, (rows, columns))
     context_rgb = tint(
         np.zeros((rows, columns), np.float32),
@@ -1066,16 +1137,17 @@ def build_scene(
         context_lake,
         None,
         CONTEXT_RESOLUTION,
+        region.land_stops,
     )
     context_texture = (
         np.clip(dim(context_rgb, np.ones((rows, columns), np.float32)), 0, 1) * 255
     ).astype(np.uint8)
 
-    # Elevation on a regular NZTM grid, for draping and occlusion.
+    # Elevation on a regular map grid, for draping and occlusion.
     ce = context_bounds[0] + (np.arange(columns) + 0.5) * CONTEXT_RESOLUTION
     cn = context_bounds[3] - (np.arange(rows) + 0.5) * CONTEXT_RESOLUTION
     context_e, context_n = np.meshgrid(ce, cn)
-    gx, gy = geometry.from_nztm(context_e, context_n)
+    gx, gy = geometry.from_map(context_e, context_n)
     height = np.where(
         _inside_domain(gx / spacing, gy / spacing),
         ndimage.map_coordinates(
@@ -1085,12 +1157,13 @@ def build_scene(
     ).astype(np.float32)
     height_bounds = (float(ce[0]), float(cn[-1]), float(ce[-1]), float(cn[0]))
 
-    towns = [
+    nearby = [
         town
-        for town in load_towns()
-        if context_bounds[0] <= town.easting <= context_bounds[2]
-        and context_bounds[1] <= town.northing <= context_bounds[3]
+        for town in towns
+        if min_e - TOWN_PAD <= town.easting <= max_e + TOWN_PAD
+        and min_n - TOWN_PAD <= town.northing <= max_n + TOWN_PAD
     ]
+    inset_bounds = region.inset_bounds_in(geometry.crs)
     return Scene(
         mesh_easting=mesh_easting,
         mesh_northing=mesh_northing,
@@ -1108,8 +1181,10 @@ def build_scene(
         height_bounds=height_bounds,
         height=height,
         domain=domain,
-        inset_land=inset_outline(coastline),
-        towns=towns,
+        inset_land=inset_outline(surroundings, inset_bounds),
+        inset_bounds=inset_bounds,
+        credits=region.credits,
+        towns=nearby,
         rupture=rupture,
         title=title,
         location=location,

@@ -19,8 +19,6 @@ import numpy.typing as npt
 from pyproj import Transformer
 from scipy import interpolate, spatial
 
-from shake_movie.sw4_images import NZTM
-
 COVERAGE_DISTANCE = 10e3
 """Furthest a point may be from its nearest station to be given a value (m).
 The virtual stations are a few kilometres apart at most."""
@@ -31,20 +29,22 @@ class Stations:
     """Broadband peak ground velocity at stations."""
 
     easting: npt.NDArray[np.float64]
-    """NZTM easting of each station (m)."""
+    """Map easting of each station (m)."""
     northing: npt.NDArray[np.float64]
-    """NZTM northing of each station (m)."""
+    """Map northing of each station (m)."""
     pgv: npt.NDArray[np.float64]
     """Peak ground velocity (RotD50, cm/s)."""
 
 
-def read_pgv(path: Path) -> Stations:
+def read_pgv(path: Path, crs: str) -> Stations:
     """Read broadband PGV at the stations SW4 simulated properly.
 
     Parameters
     ----------
     path : Path
         The workflow's `intensity_measures.h5`.
+    crs : str
+        The map's projection.
 
     Returns
     -------
@@ -77,7 +77,7 @@ def read_pgv(path: Path) -> Stations:
     if not keep.any():
         raise ValueError(f"{path} has no PGV outside SW4's absorbing layer.")
     easting, northing = Transformer.from_crs(
-        "EPSG:4326", NZTM, always_xy=True
+        "EPSG:4326", crs, always_xy=True
     ).transform(longitude[keep], latitude[keep])
     return Stations(np.asarray(easting), np.asarray(northing), pgv[keep])
 
@@ -94,9 +94,9 @@ def interpolate_pgv(
     stations : Stations
         Broadband PGV at stations.
     easting : np.ndarray
-        NZTM easting of the points wanted (m).
+        Map easting of the points wanted (m).
     northing : np.ndarray
-        NZTM northing of the points wanted (m).
+        Map northing of the points wanted (m).
 
     Returns
     -------
