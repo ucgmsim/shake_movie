@@ -90,11 +90,28 @@ NZ_GRID: dict[str, float | str] = {
 }
 """The `grid` command SW4's fixture images were written with."""
 
+CHILE_GRID = NZ_GRID | {
+    "lat": -33.2,
+    "lon": -71.9,
+    "az": 0,
+    "ellps": "WGS84",
+    "lon_p": -69,
+}
+"""The same grid by Valparaíso, as the workflow writes one for EPSG:32719: its x
+axis runs north, so its low x side is the south."""
+
 
 @pytest.fixture
 def sw4_run(tmp_path: Path) -> dict[str, Path]:
     """A complete SW4 run in New Zealand."""
     return write_run(tmp_path, NZ_GRID, NZTM)
+
+
+@pytest.fixture
+def chile_run(tmp_path: Path) -> dict[str, Path]:
+    """A complete SW4 run in Chile, whose realisation is in UTM zone 19S."""
+    metadata = {"region": "global", "event_time": "2022-08-08T03:44:55+00:00"}
+    return write_run(tmp_path, CHILE_GRID, "EPSG:32719", metadata, "EPSG:32719")
 
 
 def write_run(

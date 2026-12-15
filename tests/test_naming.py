@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from shake_movie import naming
-from shake_movie.region import NEW_ZEALAND, NZTM
+from shake_movie.region import CHILE, NEW_ZEALAND, NZTM
 from shake_movie.scene import Town
 
 GEONET = {
@@ -479,6 +479,35 @@ def test_nearest_town_compass_points(bearing: float, direction: str) -> None:
         [1824000.0 + 10000.0 * np.sin(angle), 5465000.0 + 10000.0 * np.cos(angle)]
     )
     assert naming.nearest_town(point, TOWNS) == f"10 km {direction} of Masterton"
+
+
+def test_geonet_is_only_asked_in_new_zealand(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Elsewhere a name like a GeoNet ID means nothing, and the date is the
+    realisation's, in local time."""
+    calls = []
+
+    def fake(url: str, accept: str = "") -> dict | None:
+        calls.append(url)
+        return None
+
+    monkeypatch.setattr(naming, "_get_json", fake)
+    towns = [Town("Valparaíso", 282448, 254600.0, 6341400.0)]
+    name = naming.name_earthquake(
+        "2022p123456",
+        5.0,
+        np.array([228000.0, 6370000.0]),
+        towns,
+        CHILE,
+        CHILE.crs,
+        datetime.datetime(2022, 8, 8, 3, 44, 55, tzinfo=datetime.UTC),
+    )
+    assert name.title == "Sunday 7th August Mw 5.0 earthquake"
+    assert name.location == "40 km north-west of Valparaíso"
+    [url] = calls
+    assert url.startswith(naming.NOMINATIM_URL)
+    query = urllib.parse.parse_qs(url.partition("?")[2])
+    assert float(query["lon"][0]) == pytest.approx(-71.90, abs=0.01)
+    assert float(query["lat"][0]) == pytest.approx(-32.78, abs=0.01)
 
 
 @pytest.mark.parametrize(

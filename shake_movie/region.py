@@ -129,7 +129,39 @@ NEW_ZEALAND = Region(
 
 The towns are OpenStreetMap's (see the file's header)."""
 
-REGIONS = (NEW_ZEALAND,)
+CHILE = Region(
+    name="Chile",
+    bounds=(-79.5, -58.0, -62.0, -15.0),
+    crs="EPSG:32719",
+    time_zone=ZoneInfo("America/Santiago"),
+    places="chile_places.csv",
+    water=("chile_lakes.wkb.gz",),
+    roads="chile_highways.wkb.gz",
+    coastline="chile_coastline.wkb.gz",
+    # The mainland, from Arica to Cape Horn.
+    inset_bounds=(-250_000.0, 3_750_000.0, 1_150_000.0, 8_100_000.0),
+    land_stops=palette.ANDES_STOPS,
+    # OpenStreetMap for the epicentre's place, from Nominatim.
+    credits="Simulated with SW4  ·  USGS  ·  HydroLAKES, GeoNames (CC BY)  ·  © OpenStreetMap contributors",
+    # Wide enough for the final map of a domain twice as long as it is wide. The
+    # land to the east would otherwise end in view, in what looks like a coast.
+    context_pad=500e3,
+)
+"""Chile and the country around it. All in UTM zone 19S, as gzipped WKB on a
+10 m grid, and cut to `bounds`:
+
+- Coastline: the mainland and the islands over 2 km^2 of USGS's Global Islands
+  (https://doi.org/10.5066/P91ZCSGM), public domain, simplified to 200 m.
+- Lakes: the lakes and reservoirs over 1 km^2 of HydroLAKES 1.0 (Messager et
+  al., 2016, https://www.hydrosheds.org/products/hydrolakes), CC BY 4.0,
+  simplified to 100 m.
+- Roads: Natural Earth's 1:10m roads (`type` Major Highway or Road), public
+  domain, simplified to 50 m. They are generalised: up to a few km out.
+
+The towns are GeoNames' (see the file's header). There are no rivers: the open
+data has centrelines, not the areas drawn for New Zealand's."""
+
+REGIONS = (NEW_ZEALAND, CHILE)
 """Every region, in the order they are looked up."""
 
 

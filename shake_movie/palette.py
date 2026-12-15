@@ -32,6 +32,20 @@ LAND_STOPS = (
     (3700.0, "#fbfbfa"),
 )
 """Land colour by elevation (m)."""
+ANDES_STOPS = (
+    (0.0, "#8fa77f"),
+    (120.0, "#a2b386"),
+    (400.0, "#bab98f"),
+    (1000.0, "#c6b28d"),
+    (2200.0, "#b09a7e"),
+    (3500.0, "#9b8b80"),
+    (4600.0, "#b3ada8"),
+    (5400.0, "#dddad6"),
+    (6900.0, "#fbfbfa"),
+)
+"""Land colour by elevation (m) in the Andes: the same colours, with the
+lowlands where they are in `LAND_STOPS` and the rest stretched to Aconcagua."""
+
 SEA_NEAR = "#5f8197"
 """Sea colour at the coast."""
 SEA_FAR = "#3e5f75"

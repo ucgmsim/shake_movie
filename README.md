@@ -12,6 +12,17 @@ shake-movie SW4_INPUT REALISATION [--intensity-measures intensity_measures.h5] [
 Next to the movie it writes `MOVIE.json` with the title, place, date,
 magnitude and a description for the upload.
 
+## Where it works
+
+New Zealand and Chile. The movie is drawn in the realisation's own projection
+(`domain.crs`), and the part of the world its domain is in (a `Region` in
+`region.py`) gives the towns, lakes, roads, coastline, inset map, land colours,
+time zone and credits. A realisation without a `domain.crs` is read as NZTM, the
+workflow's default, but only in New Zealand. These are errors rather than a map
+of the wrong place: a domain in neither country, a Chilean one without a CRS, a
+CRS that isn't in metres or distorts the domain by over 2%, a coastline with no
+land near the domain, and a realisation and SW4 input from different places.
+
 ## What it reads
 
 Everything comes from files a workflow run already has. The SW4 input file
@@ -23,7 +34,7 @@ says where the rest is:
 | `surf_mag` images (z = 0, e.g. every 0.5 s) | SW4 `imagehdf5 mode=mag` | Shaking, interpolated in time to the frame rate |
 | `surf_hmax` image (z = 0, end) | SW4 `imagehdf5 mode=hmax` | Strongest shaking map, without intensity measures |
 | SRF (`rupturehdf5`) | the SRF SW4 ran | Fault trace, rupture timing, slip, epicentre |
-| Realisation JSON | the workflow | Magnitude, simulated domain, coastline |
+| Realisation JSON | the workflow | Magnitude, simulated domain and its CRS, event time, coastline |
 | `intensity_measures.h5` (`--intensity-measures`) | the workflow's `im-calc` | Strongest shaking map (broadband PGV) |
 
 The workflow's defaults already write these images. They may be in SW4's
@@ -58,7 +69,8 @@ fixtures are real SW4 output, and the placement matches a current SW4's own
   the Canterbury Plains. Lakes, including lagoons such as Te Waihora that the
   coastline counts as land, and wide rivers such as Canterbury's braided
   riverbeds come from LINZ's lake and river polygons. State highways are drawn
-  as faint light lines on the terrain.
+  as faint light lines on the terrain. In Chile the tint stretches to the Andes'
+  6.9 km, and there are lakes and main roads but no rivers.
 - **Shaking:** ground velocity in cm/s on one colour scale for the whole
   movie, in magma, see-through at its low end and faint over the sea. The
   scale tops out at the strongest broadband shaking on land (`rotd50` PGV from
@@ -79,7 +91,9 @@ fixtures are real SW4 output, and the placement matches a current SW4's own
 - **Ending:** a north-up map of the strongest broadband shaking on land
   (clipped to the coastline) on the same scale, with the word for each town's
   shaking (GeoNet's Weak, Light, Moderate, Strong, Severe, Extreme, from
-  intensity by Worden et al., 2012) printed under its name. When nothing on
+  intensity by Worden et al., 2012) printed under its name. Chile's movies use
+  the same words: they are plain English for steps of Modified Mercalli
+  intensity, and nothing in them is particular to New Zealand. When nothing on
   land reaches "Weak", the map says "Strongest shaking: too weak for most
   people to notice". Without `--intensity-measures`, SW4's low-frequency peak
   (`hmax`) stands in for the broadband.
@@ -114,19 +128,22 @@ Every shot is worked out from the rupture and the shaking (`camera.py`):
 The movie runs: a 4 s title over the whole domain, a 2 s dive to the
 epicentre, the simulation in real time, a 3 s tilt up to the map, and a 6 s
 hold. Every frame has a north arrow at the bottom right, above an inset map of
-New Zealand showing the simulated domain (red) and the hypocentre (star).
+the country showing the simulated domain (red) and the hypocentre (star).
 
 ## Names
 
 Titles read like "Thursday 26th March Mw 6.3 earthquake". For a realisation
 named by a GeoNet public ID (as the realtime workflow names them), the date
 (NZ time) and the place ("5 km west of Masterton") come from
-[GeoNet's quake API](https://api.geonet.org.nz). Scenarios have no date, and
-their place comes from [Nominatim](https://nominatim.org) reverse geocoding
-("Hurunui District, Canterbury"). Neither needs a key; a movie makes at most
-one request to each, identified by this tool's User-Agent. Offshore, or
-without a network (`--offline`), the place is given relative to the nearest
-sizeable town in the vendored town list.
+[GeoNet's quake API](https://api.geonet.org.nz). Otherwise the date is the
+realisation's `metadata.event_time`, in the country's time zone (NZ time, or
+`America/Santiago`), and left out if that is missing or null. GeoNet is only
+asked about New Zealand. Scenarios and earthquakes elsewhere get their place
+from [Nominatim](https://nominatim.org) reverse geocoding ("Hurunui District,
+Canterbury"). Neither needs a key; a movie makes at most one request to each,
+identified by this tool's User-Agent. Offshore, or without a network
+(`--offline`), the place is given relative to the nearest sizeable town in the
+vendored town list.
 
 ## Rendering on CPUs
 
@@ -160,7 +177,25 @@ libgl1-mesa-dri`, or `libosmesa6`).
   population from OpenStreetMap, © OpenStreetMap contributors, ODbL 1.0.
 - Places and dates: GeoNet and OpenStreetMap Nominatim, as above.
 
-The final map credits SW4, LINZ and OpenStreetMap.
+In Chile, from 15 to 58 degrees south with the neighbouring ground:
+
+- Coastline (`shake_movie/chile_coastline.wkb.gz`): USGS's [Global
+  Islands](https://doi.org/10.5066/P91ZCSGM), public domain, the mainland and
+  islands of 2 km^2 or more, simplified to 200 m. It draws the map around SW4's
+  grid and the inset, as a velocity model's coastline may stop not far outside
+  its domain, and SW4's grid too when there is no velocity model's.
+- Lakes (`shake_movie/chile_lakes.wkb.gz`):
+  [HydroLAKES 1.0](https://www.hydrosheds.org/products/hydrolakes) (Messager et
+  al., 2016), CC BY 4.0, lakes and reservoirs of 1 km^2 or more, simplified to
+  100 m.
+- Roads (`shake_movie/chile_highways.wkb.gz`): [Natural
+  Earth](https://www.naturalearthdata.com) 1:10m roads, public domain. They are
+  generalised, so up to a few km out.
+- Towns (`shake_movie/chile_places.csv`): [GeoNames](https://www.geonames.org)
+  places of 1000 people or more, CC BY 4.0.
+
+The final map credits SW4 and the country's sources, other than Natural Earth,
+which asks for no credit.
 
 ## Development
 
