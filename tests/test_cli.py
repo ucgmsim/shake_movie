@@ -113,11 +113,31 @@ def _texts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_waves_are_relative_to_the_strongest(sw4_run: dict[str, Path]) -> None:
-    """The waves are scaled by the strongest ground velocity in the domain."""
+    """The waves are scaled by the strongest ground velocity on land."""
     plan = _plan(sw4_run)
     stride = plan.scene.wave_stride
     moving = ImageSequence(plan.velocity).maximum()[::stride, ::stride]
-    assert plan.reference == pytest.approx(float(moving[plan.scene.wave_inside].max()))
+    land = plan.scene.wave_inside & (plan.scene.wave_opacity >= 1.0)
+    assert plan.reference == pytest.approx(float(moving[land].max()))
+
+
+def test_stronger_waves_at_sea_change_neither_camera_nor_scale(
+    sw4_run: dict[str, Path],
+) -> None:
+    """Motion at sea far stronger than any on land, as above an offshore source,
+    leaves the camera following land's waves at the same colours."""
+    plain = _plan(sw4_run)
+    for path in sw4_run["images"].glob("surf_mag.*"):
+        with h5py.File(path, "r+") as handle:
+            # The 41 x 51 grid's land ends at x = 25 km (column-major, 1 km).
+            values = handle["patches"][...].reshape((41, 51), order="F")
+            values[28:] *= 100.0
+            handle["patches"][...] = values.ravel(order="F")
+    offshore = _plan(sw4_run)
+    moving = ImageSequence(offshore.velocity).maximum()
+    assert moving.max() > 10 * offshore.reference
+    assert offshore.reference == plain.reference
+    assert offshore.frames == plain.frames
 
 
 def test_compressed_run_plans_as_uncompressed(

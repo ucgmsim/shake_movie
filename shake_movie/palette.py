@@ -108,7 +108,7 @@ class VelocityScale:
 
     It tops out at the strongest broadband shaking and spans
     `VELOCITY_DECADES` below it, so the end card fills it, and the waves,
-    scaled so their strongest is that peak, fill it too.
+    scaled so their strongest on land is that peak, fill it too.
     """
 
     high: float

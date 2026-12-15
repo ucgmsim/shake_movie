@@ -78,8 +78,9 @@ fixtures are real SW4 output, and the placement matches a current SW4's own
   "Ground velocity (cm/s)" throughout, ticked at round velocities (1, 2 and 5
   of each decade, thinned to fit the bar, as eqvis_workflow ticks its colour
   bars).
-- **Waves:** SW4's low-frequency ground velocity scaled so its strongest (the
-  largest `mag` value inside the domain) reaches the broadband peak. SW4's
+- **Waves:** SW4's low-frequency ground velocity scaled so its strongest on land
+  (the largest `mag` value there inside the domain) reaches the broadband peak, so
+  stronger waves out at sea are drawn at the top of the scale. SW4's
   low-frequency motion from a Mw 4 peaks around 0.003 cm/s, far below what is
   felt, so drawn as it is it would show nothing; scaled, the waves fill the
   same scale the final map is drawn on.
@@ -115,8 +116,8 @@ Every shot is worked out from the rupture and the shaking (`camera.py`):
 
 1. Look across the fault from the side where more people live, keeping north
    within 60 degrees of screen-up. Point sources look north.
-2. Frame the ruptured part of the fault plus everywhere moving at a tenth or
-   more of the event's strongest ground velocity, padded 30%, at least 70 km
+2. Frame the ruptured part of the fault plus everywhere on land moving at a
+   tenth or more of the strongest ground velocity on land, padded 30%, at least 70 km
    across.
 3. Only ever pull back: the framed size is a running maximum.
 4. Smooth the path with look-ahead, then evaluate it at every frame through
