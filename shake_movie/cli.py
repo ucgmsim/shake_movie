@@ -13,7 +13,7 @@ Shaking is drawn in ground velocity (cm/s) on one colour scale for the whole
 movie, topped by the strongest broadband shaking from the workflow's intensity
 measures (`--intensity-measures`, `im-calc`'s `intensity_measures.h5`). The
 final map is that broadband shaking, and the waves are SW4's low-frequency
-velocity scaled so their strongest reaches the same peak. Without the
+velocity scaled so their strongest on land reaches the same peak. Without the
 intensity measures, SW4's low-frequency motion stands in for the broadband,
 which underestimates how strongly smaller earthquakes are felt.
 
@@ -259,7 +259,7 @@ class MoviePlan:
     velocity_times: list[float]
     """Simulation time of each `velocity` image (s)."""
     reference: float
-    """The strongest low-frequency ground velocity (m/s), which the waves are
+    """The strongest low-frequency ground velocity on land (m/s), which the waves are
     scaled to the top of the colour scale by."""
     end_card: render.EndCard
     """The final map, and the colour scale."""
@@ -388,17 +388,22 @@ def plan_movie(
     sequence = ImageSequence(velocity)
     stride = shake_scene.wave_stride
     moving = sequence.maximum(workers)
-    inside = moving[::stride, ::stride][shake_scene.wave_inside]
-    reference = float(inside.max()) if inside.size else float(moving.max())
+    # Waves out at sea are left to run: the camera follows what people feel. The
+    # strongest is land's too, as the colour scale's top is. Above an offshore
+    # source the sea floor moves far more than any land, which would then never be
+    # framed, and its waves hardly coloured.
+    on_land = shake_scene.wave_inside & (shake_scene.wave_opacity >= 1.0)
+    reference = float(moving[::stride, ::stride][on_land].max(initial=0.0))
+    if not reference > 0:
+        reference = float(moving.max())
     if not reference > 0:
         reference = 1.0
-    logger.info("Strongest low-frequency ground velocity: %.3g cm/s", reference * 100)
-
-    # Waves out at sea are left to run: the camera follows what people feel.
-    on_land = shake_scene.wave_inside & (shake_scene.wave_opacity >= 1.0)
+    logger.info(
+        "Strongest low-frequency ground velocity on land: %.3g cm/s", reference * 100
+    )
 
     def _felt(time: float) -> npt.NDArray[np.float64]:
-        """Land points moving at `camera.FELT_FRACTION` of the strongest or more."""
+        """Land points moving at `camera.FELT_FRACTION` of land's strongest or more."""
         now = sequence.at(time)[::stride, ::stride]
         mask = (now >= camera.FELT_FRACTION * reference) & on_land
         points = np.column_stack(

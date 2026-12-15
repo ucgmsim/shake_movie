@@ -5,7 +5,7 @@ Every shot comes from the rupture and the shaking; nothing is set per event:
 1. Heading: look across the fault from the side where more people live, so
    towns sit in the foreground, keeping north within 60 degrees of screen-up.
 2. Framing: the part of the fault that has ruptured, plus everywhere on land
-   moving at a tenth or more of the event's strongest ground velocity (the
+   moving at a tenth or more of the strongest ground velocity on land (the
    waves as they are drawn; waves out at sea are left to run), padded by 30%
    and at least `MIN_WIDTH` across.
 3. The camera only ever pulls back: it frames everywhere framed so far.
@@ -43,8 +43,8 @@ HEADING_DRIFT = 12.0
 MAX_NORTH_OFFSET = 60.0
 """Furthest north may turn from screen-up (degrees)."""
 FELT_FRACTION = 0.1
-"""Waves framed by the camera: at least this fraction of the event's strongest
-ground velocity, so the camera follows the waves whatever the event's size."""
+"""Waves framed by the camera: at least this fraction of the strongest
+ground velocity on land, so the camera follows the waves whatever the event's size."""
 PLAN_INTERVAL = 0.5
 """Spacing of the samples the camera path is planned from (s)."""
 
@@ -291,7 +291,7 @@ def plan_camera(
     towns : list[Town]
         Candidate towns, for the heading.
     felt : Callable[[float], np.ndarray]
-        Map points on land moving at `FELT_FRACTION` of the strongest ground
+        Map points on land moving at `FELT_FRACTION` of land's strongest ground
         velocity or more at a time, `(n, 2)`.
     end_time : float
         End of the simulation (s).

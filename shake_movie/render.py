@@ -1273,8 +1273,8 @@ def waves(
 ) -> npt.NDArray[np.float32]:
     """The travelling waves at a time, on the movie's velocity scale.
 
-    SW4's low-frequency velocity is scaled so its strongest (`reference`)
-    lands on the top of the scale, the strongest broadband shaking.
+    SW4's low-frequency velocity is scaled so its strongest on land
+    (`reference`) lands on the top of the scale, the strongest broadband shaking.
 
     Parameters
     ----------
