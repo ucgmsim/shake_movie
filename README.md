@@ -43,11 +43,12 @@ the file the map falls back to SW4's `hmax`, which is only the low-frequency
 motion and underestimates how strongly smaller earthquakes are felt.
 
 The grid is placed on the map exactly as SW4 places it: the PROJ string is
-rebuilt the way SW4 assembles it from the `grid` command. That includes
-passing `scale=0.9996` through as `+scale`, which PROJ ignores for `tmerc`, so
-SW4's grid has an effective scale factor of 1. The test fixtures are real SW4
-output, and the placement matches SW4's own `lat`/`lon` images to float32
-rounding (under 1 m).
+rebuilt the way SW4 assembles it from the `grid` command, with `scale=0.9996`
+as `+k_0`. SW4 builds from before October 2026 (ucgmsim/sw4's d79a9945) passed
+`+scale`, which PROJ ignores: their images are drawn out of place by 0.04% of the
+distance from the grid's origin, about 100 to 400 m at the far corner. The test
+fixtures are real SW4 output, and the placement matches a current SW4's own
+`lat`/`lon` images to float32 rounding (under 1 m).
 
 ## Look
 

@@ -977,11 +977,13 @@ def build_scene(
     ) -> npt.NDArray[np.bool_]:
         """Whether SW4 image points `(i, j)` lie inside the simulated domain."""
         x, y = i * spacing, j * spacing
+        # An edge on a grid point is inside, whichever way projecting it rounds.
+        edge = 1e-3
         return (
-            (x >= domain_x.min())
-            & (x <= domain_x.max())
-            & (y >= domain_y.min())
-            & (y <= domain_y.max())
+            (x >= domain_x.min() - edge)
+            & (x <= domain_x.max() + edge)
+            & (y >= domain_y.min() - edge)
+            & (y <= domain_y.max() + edge)
         )
 
     # Terrain texture on SW4's grid.

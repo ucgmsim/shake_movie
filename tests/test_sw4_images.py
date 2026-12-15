@@ -80,9 +80,18 @@ def test_projection_string_is_built_like_sw4(
     """The PROJ string matches the one SW4 assembles from the grid command."""
     assert (
         geometry.projection
-        == "+proj=tmerc +ellps=GRS80 +lon_0=173 +lat_0=0 +scale=0.9996"
+        == "+proj=tmerc +ellps=GRS80 +lon_0=173 +lat_0=0 +k_0=0.9996"
     )
     assert geometry.azimuth == 30.0
+
+
+def test_projection_keeps_the_scale_factors_digits() -> None:
+    """The scale factor keeps the 15 digits SW4 writes, not six: 1e-6 is a
+    metre over a 1000 km grid."""
+    geometry = sw4_images.GridGeometry.from_grid_command(
+        {"proj": "tmerc", "lon": "172", "lat": "-43", "scale": "0.99961234567"}
+    )
+    assert geometry.projection == "+proj=tmerc +k_0=0.99961234567"
 
 
 def test_georeferencing_matches_sw4_lat_lon(

@@ -10,8 +10,10 @@ grid's geographic placement follows `GeographicProjection.C`: grid point
 
 where `(x0, y0)` is the grid origin projected with the PROJ string SW4
 assembles from the `grid` command. That string is rebuilt here exactly as SW4
-builds it, so the movie lands where SW4 put the simulation (including SW4
-passing `scale=` through as `+scale`, which PROJ ignores for `tmerc`).
+builds it, so the movie lands where SW4 put the simulation. SW4 passes `scale=`
+to PROJ as `+k_0`. Builds before ucgmsim/sw4's d79a9945 (October 2026) passed it
+as `+scale`, which PROJ ignores, so their grids are placed up to 0.04% of their
+length out.
 
 SW4 writes images in two layouts, read alike. The original holds every patch
 in one 1-D `patches` dataset. The compressed layout holds no `patches`, but
@@ -52,16 +54,17 @@ MAXIMUM_IMAGES_PER_WORKER = 20
 over a sequence."""
 
 GRID_PROJECTION_PARAMETERS = {
-    "proj": ("+proj=", False),
-    "ellps": (" +ellps=", False),
-    "datum": (" +datum=", False),
-    "lon_p": (" +lon_0=", True),
-    "lat_p": (" +lat_0=", True),
-    "scale": (" +scale=", True),
+    "proj": ("+proj=", None),
+    "ellps": (" +ellps=", None),
+    "datum": (" +datum=", None),
+    "lon_p": (" +lon_0=", "g"),
+    "lat_p": (" +lat_0=", "g"),
+    "scale": (" +k_0=", ".15g"),
 }
 """How SW4's `grid` command parameters become its PROJ string, in SW4's order,
-with whether SW4 reads the value as a number. Numbers are written with `:g`,
-which matches the six significant digits C++ streams give `atof`'s result."""
+with the format of those it reads as numbers (None for text). `g` matches the six
+significant digits C++ streams give `atof`'s result, and SW4 writes the scale
+with 15 (`EW::processGrid`)."""
 
 
 FILTER_NAMES = {32013: "H5Z-ZFP"}
@@ -375,8 +378,8 @@ class GridGeometry:
                 " movie on a map."
             )
         projection = "".join(
-            prefix + (f"{float(grid[key]):g}" if numeric else grid[key])
-            for key, (prefix, numeric) in GRID_PROJECTION_PARAMETERS.items()
+            prefix + (grid[key] if spec is None else format(float(grid[key]), spec))
+            for key, (prefix, spec) in GRID_PROJECTION_PARAMETERS.items()
             if key in grid
         )
         return cls(
